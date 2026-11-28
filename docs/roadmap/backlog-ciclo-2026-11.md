@@ -45,7 +45,10 @@ Mejoras de la dueña que también esperan al uso real (auditoría de UX/UI):
   total de la línea.
 - **Foco visible** del enlace "¿Venta del cuaderno?" en Vender (`components/pos/CheckoutSection.tsx`).
 - **Login desde un celular real** por la red local (UX-01): se verificó en el navegador integrado, falta un teléfono.
-- **Bot de Telegram:** demo con la dueña y modo `webhook` en Render (pasos en [`plan-fases.md`](plan-fases.md#antes-de-la-primera-venta-real)).
+- **Bot de compras:** demo con la dueña por WhatsApp con el número de prueba de Meta y después un chip propio
+  ([`whatsapp-meta.md`](../operations/whatsapp-meta.md)). Para el número propio falta una página de política de
+  privacidad (Meta la pide para poner la app en modo "Activo"). Notas de voz: otra ola, si la demo muestra que ella las
+  usa. Telegram queda disponible con su propio modo `webhook`.
 - **Textos y comentarios viejos en el código** (encontrados al revisar la documentación el 2026-11-26):
   - `erp-tienda-frontend/lib/api.ts:53`: el mensaje sin conexión dice «Venta durante un apagón»; la pantalla ya dice
     «Venta del cuaderno». Este sí lo ve la cajera.
@@ -80,11 +83,14 @@ Mejoras de la dueña que también esperan al uso real (auditoría de UX/UI):
 | Infraestructura | Backend en Render, frontend en Vercel, base en Supabase | 2026-11-25 | [`deployment.md`](../operations/deployment.md) |
 | Ola 6 | La dueña aterriza en "Mi negocio"; "Reabrir automáticamente" desmarcado | 2026-11-26 | [`reportes.md`](../domain/reportes.md), [`caja-y-turnos.md`](../domain/caja-y-turnos.md) |
 | Bot | Compras por Telegram con OpenRouter; el producto nuevo queda solo con su unidad de venta | 2026-11-26 | [`bot.md`](../domain/bot.md) |
+| Bot WhatsApp | WhatsApp con la Cloud API oficial de Meta (no librerías no oficiales, que arriesgan el bloqueo del número), junto a Telegram; el bot usa un número propio, ni el de la dueña ni uno personal; sin tarjeta en Meta (1,000 mensajes gratis al mes y luego se corta) | 2026-11-28 | [`bot.md`](../domain/bot.md), [`whatsapp-meta.md`](../operations/whatsapp-meta.md) |
 
 ## 3. Lotes del ciclo
 
 Todos ✅. Cada lote se verificó con lint, build, unitarios, e2e y, si tocaba la interfaz, en el navegador. Última corrida
-completa (2026-11-26): 114 unitarios y 305 e2e en verde.
+completa (2026-11-28, con el bot por WhatsApp): 170 unitarios y 311 e2e en verde. En una corrida previa ese mismo día
+falló una vez `ventas-sin-costo.e2e-spec.ts` (`ventas_sin_costo` vino vacío); pasó sola y en la corrida completa
+siguiente. Intermitente: revisar si se repite.
 
 | Lote | Qué resolvió | IDs | Rama |
 |---|---|---|---|
@@ -127,16 +133,19 @@ Lo que queda está en el §1.
 | 5 · Accesibilidad y compras | Compra como en la factura (presentación, cuántas, cuánto pagó), precio en el catálogo, merma de la tanda más vieja, título por sección, `prefers-reduced-motion` | `feature/ola5-accesibilidad-compras` |
 | 6 · La casa de la dueña | "Mi negocio" (respuesta, qué hacer, mi dinero, productos), menú nuevo, deudas arriba en Gastos y deudas, "Reabrir automáticamente" desmarcado | `feature/ola6-casa-duena` |
 
-## 5. Bot de Telegram para compras (2026-11-26)
+## 5. Bot de compras por Telegram y WhatsApp (2026-11-26 y 2026-11-28)
 
 La dueña registra compras escribiéndole al bot ("Compré 2 cajas de coca a 20…") o mandando la foto de la factura, y
 confirma con un botón. El modelo de IA (OpenRouter, configurable con `OPENROUTER_MODEL`) solo devuelve un borrador que
-el código valida; nunca escribe en la base. Reglas: [`../domain/bot.md`](../domain/bot.md).
+el código valida; nunca escribe en la base. Reglas: [`../domain/bot.md`](../domain/bot.md). WhatsApp se agregó como
+segundo adaptador del mismo núcleo (rama `feature/bot-whatsapp`), sin cambios de esquema.
 
 | Pieza | Estado |
 |---|---|
 | Núcleo: interpretar → borrador → confirmar → `ComprasService`, memoria de equivalencias, deshacer | ✅ |
 | Adaptador de Telegram: polling para la demo local, webhook para Render, solo la dueña activa | ✅ |
 | Compras por caja: "2 cajas de 24" guarda 48 unidades aunque el producto solo tenga "Unidad"; el bot pregunta si falta cuántas trae | ✅ |
-| Demo con la dueña | ⏳ falta crear el bot (@BotFather) y la clave de OpenRouter |
-| Producción | ⏳ `TELEGRAM_MODO=webhook` en Render |
+| Adaptador de WhatsApp: Cloud API oficial, webhook firmado (`X-Hub-Signature-256`), fotos, botones (máx. 3, cuerpo de 1024), repetidos descartados, reacciones ignoradas | ✅ |
+| "Sí, guardar" con la huella del borrador: el botón de un resumen viejo ya no guarda (WhatsApp no deja quitar botones) | ✅ |
+| Demo con la dueña | ⏳ por WhatsApp: app de Meta con el número de prueba y la clave de OpenRouter ([`whatsapp-meta.md`](../operations/whatsapp-meta.md)) |
+| Producción | ⏳ `WHATSAPP_MODO=webhook` (y/o `TELEGRAM_MODO=webhook`) en Render; chip propio y política de privacidad para el número real |

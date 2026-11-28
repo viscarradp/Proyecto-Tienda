@@ -1,3 +1,5 @@
+import { leerListaUsuarios } from '../usuarios-canal';
+
 /** Subconjunto de los objetos de la Bot API de Telegram que usamos. */
 export interface TgUsuario {
   id: number;
@@ -47,13 +49,5 @@ export function leerModo(env: NodeJS.ProcessEnv = process.env): ModoTelegram {
 export function leerUsuariosTelegram(
   env: NodeJS.ProcessEnv = process.env,
 ): Map<string, string> {
-  const mapa = new Map<string, string>();
-  for (const par of (env.TELEGRAM_USUARIOS ?? '').split(',')) {
-    const i = par.indexOf(':');
-    if (i < 0) continue;
-    const id = par.slice(0, i).trim();
-    const nombre = par.slice(i + 1).trim();
-    if (id && nombre) mapa.set(id, nombre);
-  }
-  return mapa;
+  return leerListaUsuarios(env.TELEGRAM_USUARIOS);
 }

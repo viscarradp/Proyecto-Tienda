@@ -12,6 +12,7 @@ import {
 } from './alias.service';
 import {
   Borrador,
+  huellaBorrador,
   LineaBorrador,
   ORIGENES_PAGO,
   OrigenPago,
@@ -35,9 +36,13 @@ import {
 const HORAS_VIDA_BORRADOR = 24;
 const MINUTOS_PARA_DESHACER = 10;
 const MAX_BASE64 = 10_000_000;
-const MOTIVO_DESHACER = 'Deshecho desde Telegram';
+/** Los chats de WhatsApp llevan el prefijo `wa:` (ver adaptador de WhatsApp). */
+const motivoDeshacer = (chatId: string) =>
+  `Deshecho desde ${chatId.startsWith('wa:') ? 'WhatsApp' : 'Telegram'}`;
 
 const MSG_NO_PUDE = 'No pude leer eso ahora, intenta de nuevo en un momento.';
+const MSG_COMPRA_CAMBIO =
+  'Esa compra cambió después de ese mensaje. Esto es lo que tengo ahora:';
 const MSG_AYUDA =
   'Cuéntame qué compraste, por ejemplo: "Compré 2 cajas de coca de lata a 20 cada una y 10 libras de frijol en 8 dólares, a La Fuente, lo pagué de la gaveta". También puedes mandarme la foto de la factura. Con /cancelar descarto lo que llevamos.';
 
@@ -415,6 +420,15 @@ export class BotNucleoService implements BotNucleo {
       await this.guardarConversacion(a.chatId, a.usuarioId, borrador);
       return respuestaBorrador(borrador, catalogo);
     }
+    // El botón trae la huella del borrador que ella miraba: si el borrador
+    // cambió (o el botón es de antes de la huella), no se guarda.
+    if (param !== huellaBorrador(conv.borrador)) {
+      const actual = respuestaBorrador(conv.borrador, catalogo);
+      return {
+        ...actual,
+        texto: recortar(`${MSG_COMPRA_CAMBIO}\n\n${actual.texto}`),
+      };
+    }
     return this.guardar(a, conv.borrador, catalogo);
   }
 
@@ -607,7 +621,7 @@ export class BotNucleoService implements BotNucleo {
     try {
       const r = await this.compras.anular(
         compraId,
-        MOTIVO_DESHACER,
+        motivoDeshacer(a.chatId),
         a.usuarioId,
       );
       const avisos = (r as { avisos?: string[] }).avisos ?? [];

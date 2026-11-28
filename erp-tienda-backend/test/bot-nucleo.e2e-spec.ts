@@ -70,6 +70,16 @@ describe('Núcleo del bot de compras (e2e)', () => {
     bot.recibirAccion({ chatId, usuarioId, datos });
   const datosBotones = (r: RespuestaBot) =>
     (r.botones ?? []).flat().map((b) => b.datos);
+  /** El botón "guardar" lleva la huella del borrador: `guardar:<huella>`. */
+  const datosGuardar = (r: RespuestaBot) =>
+    datosBotones(r).find((d) => d.startsWith('guardar'));
+  const hayGuardar = (r: RespuestaBot) => datosGuardar(r) !== undefined;
+  /** Toca el "Sí, guardar" que trae la respuesta dada. */
+  const tocarGuardar = (r: RespuestaBot) => {
+    const datos = datosGuardar(r);
+    if (!datos) throw new Error('la respuesta no trae el botón guardar');
+    return accion(datos);
+  };
 
   async function crearProducto(
     nombre: string,
@@ -183,7 +193,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(datosBotones(r1)).toEqual(
       expect.arrayContaining(['pago:GAVETA', 'pago:BOVEDA', 'pago:CREDITO']),
     );
-    expect(datosBotones(r1)).not.toContain('guardar');
+    expect(hayGuardar(r1)).toBe(false);
     for (const d of datosBotones(r1)) {
       expect(Buffer.byteLength(d)).toBeLessThanOrEqual(64);
     }
@@ -191,9 +201,9 @@ describe('Núcleo del bot de compras (e2e)', () => {
 
     const r2 = await accion('pago:BOVEDA');
     expect(r2.texto).toContain('Pago: bóveda');
-    expect(datosBotones(r2)).toContain('guardar');
+    expect(hayGuardar(r2)).toBe(true);
 
-    const r3 = await accion('guardar');
+    const r3 = await tocarGuardar(r2);
     const m = /compra #(\d+) por \$48\.00/.exec(r3.texto);
     expect(m).not.toBeNull();
     compraId = Number(m![1]);
@@ -222,7 +232,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
       await prisma.bot_conversaciones.count({ where: { chat_id: chatId } }),
     ).toBe(0);
     // Un segundo toque de "guardar" no guarda otra vez
-    const r4 = await accion('guardar');
+    const r4 = await tocarGuardar(r2);
     expect(r4.texto).toContain('No tengo ninguna compra pendiente');
   });
 
@@ -279,10 +289,10 @@ describe('Núcleo del bot de compras (e2e)', () => {
     const r1 = await msg('2 cajas de galletas marilu de 12, en 24, nuevas');
     expect(r1.texto).toContain('NUEVO');
     expect(r1.texto).toContain('¿A cuánto vendes cada unidad');
-    expect(datosBotones(r1)).not.toContain('guardar');
+    expect(hayGuardar(r1)).toBe(false);
     // Aunque ella toque guardar a la fuerza, no guarda sin el precio
     const forzado = await accion('guardar');
-    expect(datosBotones(forzado)).not.toContain('guardar');
+    expect(hayGuardar(forzado)).toBe(false);
     expect(
       await prisma.productos.count({
         where: { nombre: `Galletas Marilú ${sufijo}` },
@@ -291,13 +301,13 @@ describe('Núcleo del bot de compras (e2e)', () => {
 
     llm.cola.push(nuevo(0.5));
     const r2 = await msg('las vendo a 50 centavos');
-    expect(datosBotones(r2)).toContain('guardar');
+    expect(hayGuardar(r2)).toBe(true);
     // El borrador previo viajó como contexto
     const ultima = llm.llamadas[llm.llamadas.length - 1];
     expect(JSON.stringify(ultima)).toContain('BORRADOR ACTUAL');
     expect(JSON.stringify(ultima)).toContain('galletas marilu');
 
-    const r3 = await accion('guardar');
+    const r3 = await tocarGuardar(r2);
     expect(r3.texto).toContain('Listo: compra #');
 
     const producto = await prisma.productos.findFirstOrThrow({
@@ -338,8 +348,8 @@ describe('Núcleo del bot de compras (e2e)', () => {
     // Una compra de hace 20 minutos ya no se deshace desde el chat
     llm.cola.push(borradorDosLineas());
     await msg('otra compra');
-    await accion('pago:BOVEDA');
-    const g = await accion('guardar');
+    const listoParaGuardar = await accion('pago:BOVEDA');
+    const g = await tocarGuardar(listoParaGuardar);
     const id2 = Number(/compra #(\d+)/.exec(g.texto)![1]);
     await prisma.compras_inventario.update({
       where: { id: id2 },
@@ -405,16 +415,16 @@ describe('Núcleo del bot de compras (e2e)', () => {
     await ensureNoOpenShift(app, admin);
     llm.cola.push(borradorDosLineas());
     await msg('compré coca y frijol');
-    await accion('pago:GAVETA');
-    const r = await accion('guardar');
+    const conGaveta = await accion('pago:GAVETA');
+    const r = await tocarGuardar(conGaveta);
     expect(r.texto).toContain(
       'No hay caja abierta. ¿La pagaste de la bóveda o quedó fiada?',
     );
     expect(datosBotones(r)).toContain('pago:BOVEDA');
     // Y quedó fiado funciona: crea la deuda
     const fiado = await accion('pago:CREDITO');
-    expect(datosBotones(fiado)).toContain('guardar');
-    const g = await accion('guardar');
+    expect(hayGuardar(fiado)).toBe(true);
+    const g = await tocarGuardar(fiado);
     const id = Number(/compra #(\d+)/.exec(g.texto)![1]);
     const compra = await prisma.compras_inventario.findUniqueOrThrow({
       where: { id },
@@ -448,6 +458,43 @@ describe('Núcleo del bot de compras (e2e)', () => {
     });
     const r = await accion('guardar');
     expect(r.texto).toContain('No tengo ninguna compra pendiente');
+  });
+
+  it('9b. botón "guardar" de un resumen viejo: si el borrador cambió, no guarda', async () => {
+    llm.cola.push(borradorDosLineas());
+    await msg('compré coca y frijol');
+    const viejo = await accion('pago:BOVEDA');
+    const huellaVieja = datosGuardar(viejo);
+    expect(huellaVieja).toMatch(/^guardar:[0-9a-f]{10}$/);
+
+    // Ella corrige: cambia el proveedor, y el resumen nuevo trae otra huella.
+    const corregido = JSON.parse(borradorDosLineas()) as Record<
+      string,
+      unknown
+    >;
+    corregido.proveedor = 'Distribuidora Sol';
+    llm.cola.push(JSON.stringify(corregido));
+    const nuevo = await msg('no, era a Distribuidora Sol');
+    expect(nuevo.texto).toContain('Proveedor: Distribuidora Sol');
+    expect(datosGuardar(nuevo)).not.toBe(huellaVieja);
+
+    const comprasAntes = await prisma.compras_inventario.count();
+    // Tocar el botón del resumen viejo NO guarda y muestra lo vigente.
+    const r = await accion(huellaVieja!);
+    expect(r.texto).toContain('Esa compra cambió después de ese mensaje');
+    expect(r.texto).toContain('Proveedor: Distribuidora Sol');
+    expect(datosGuardar(r)).toBe(datosGuardar(nuevo));
+    // Un "guardar" sin huella (botón de antes de este cambio) tampoco guarda.
+    const sinHuella = await accion('guardar');
+    expect(sinHuella.texto).toContain('Esa compra cambió');
+    expect(await prisma.compras_inventario.count()).toBe(comprasAntes);
+    expect(
+      await prisma.bot_conversaciones.count({ where: { chat_id: chatId } }),
+    ).toBe(1);
+
+    // El botón vigente sí guarda.
+    const g = await tocarGuardar(r);
+    expect(g.texto).toContain('Listo: compra #');
   });
 
   it('10. solo la dueña: un usuario que no es ADMIN no usa el bot', async () => {
@@ -507,9 +554,9 @@ describe('Núcleo del bot de compras (e2e)', () => {
       '2 Caja (24 Unidad c/u) de Aceite oliva-' + sufijo,
     );
     expect(r1.texto).toContain('48 unidades a $0.8333');
-    expect(datosBotones(r1)).toContain('guardar');
+    expect(hayGuardar(r1)).toBe(true);
 
-    const g = await accion('guardar');
+    const g = await tocarGuardar(r1);
     expect(g.texto).toMatch(/compra #\d+ por \$40\.00/);
     const id = Number(/compra #(\d+)/.exec(g.texto)![1]);
     const compra = await prisma.compras_inventario.findUniqueOrThrow({
@@ -548,10 +595,10 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(r1.texto).toContain(
       '¿Cuántas unidades trae cada caja de Aceite oliva-' + sufijo + '?',
     );
-    expect(datosBotones(r1)).not.toContain('guardar');
+    expect(hayGuardar(r1)).toBe(false);
     // Aunque toque guardar a la fuerza, no guarda
     const forzado = await accion('guardar');
-    expect(datosBotones(forzado)).not.toContain('guardar');
+    expect(hayGuardar(forzado)).toBe(false);
     expect(forzado.texto).toContain('¿Cuántas unidades trae cada caja');
 
     llm.cola.push(
@@ -568,8 +615,8 @@ describe('Núcleo del bot de compras (e2e)', () => {
     );
     const r2 = await msg('trae 12');
     expect(r2.texto).toContain('24 unidades a $1.6667');
-    expect(datosBotones(r2)).toContain('guardar');
-    const g = await accion('guardar');
+    expect(hayGuardar(r2)).toBe(true);
+    const g = await tocarGuardar(r2);
     const id = Number(/compra #(\d+)/.exec(g.texto)![1]);
     const lote = await prisma.lotes_inventario.findFirstOrThrow({
       where: { compra_id: id },
@@ -596,10 +643,10 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(r.texto).not.toContain('¿Cuántas');
     expect(r.texto).toContain('2 Caja (24 Unidad c/u)');
     expect(r.texto).toContain('48 unidades a $0.8333');
-    expect(datosBotones(r)).toContain('guardar');
+    expect(hayGuardar(r)).toBe(true);
 
     // Al guardar de nuevo, la memoria suma un uso y conserva el último valor
-    await accion('guardar');
+    await tocarGuardar(r);
     const alias = await prisma.bot_alias.findFirstOrThrow({
       where: {
         texto_normalizado: 'aceite de oliva',
@@ -634,12 +681,12 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(r1.texto).toContain(
       '¿Cuántas unidades trae cada caja de Jabón rosa ' + sufijo + '?',
     );
-    expect(datosBotones(r1)).not.toContain('guardar');
+    expect(hayGuardar(r1)).toBe(false);
 
     llm.cola.push(nuevo(12));
     const r2 = await msg('trae 12');
-    expect(datosBotones(r2)).toContain('guardar');
-    await accion('guardar');
+    expect(hayGuardar(r2)).toBe(true);
+    await tocarGuardar(r2);
     const producto = await prisma.productos.findFirstOrThrow({
       where: { nombre: `Jabón rosa ${sufijo}` },
       include: { presentaciones: true, lotes_inventario: true },

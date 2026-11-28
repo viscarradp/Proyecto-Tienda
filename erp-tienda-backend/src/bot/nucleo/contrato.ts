@@ -1,6 +1,6 @@
 /**
  * Contrato entre el núcleo del bot (este módulo) y los adaptadores de chat
- * (Telegram). El adaptador ya resolvió quién escribe: `usuarioId` es un usuario
+ * (Telegram y WhatsApp). El adaptador ya resolvió quién escribe: `usuarioId` es un usuario
  * real, activo y con rol ADMIN. Las respuestas son texto plano (sin Markdown)
  * de máximo ~3500 caracteres.
  */
@@ -11,7 +11,10 @@ export interface EntradaBot {
   imagen?: { base64: string; mime: string };
 }
 
-/** `datos` va en el callback_data de Telegram: máximo 64 bytes. */
+/**
+ * `datos` viaja en el botón de cada canal (callback_data de Telegram, id del
+ * botón de WhatsApp): máximo 64 bytes.
+ */
 export interface BotonBot {
   texto: string;
   datos: string;

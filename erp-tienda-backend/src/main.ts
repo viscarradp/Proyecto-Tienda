@@ -16,7 +16,10 @@ async function bootstrap() {
   // En producción exige CORS_ORIGINS y un JWT_SECRET fuerte (ADR 0010).
   validarConfigProduccion();
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // rawBody: el webhook de WhatsApp verifica la firma HMAC del cuerpo crudo.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+  });
 
   // Detrás de un balanceador (Cloud Run, etc.) req.ip sería la del proxy y el
   // rate-limit contaría a toda la tienda como un solo cliente. Desactivado por
