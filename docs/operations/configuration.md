@@ -61,6 +61,33 @@ número de Telegram para que se lo pase a quien administra el sistema.
 
 En `polling` el backend quita cualquier webhook previo y consulta a Telegram cada ~30 s; no necesita URL pública.
 
+## Bot de WhatsApp (registrar compras por chat)
+
+Mismo bot, otro canal: la dueña también puede registrar compras por WhatsApp (texto o foto de la factura) con la
+**WhatsApp Cloud API oficial de Meta**. Convive con Telegram y comparten el núcleo. Viene **apagado**: sin
+`WHATSAPP_MODO` no hace nada. Solo existe el modo `webhook` (no hay polling). Las claves de OpenRouter de la sección
+anterior sirven para los dos canales.
+
+| Variable | Obligatoria | Descripción |
+|---|---|---|
+| `WHATSAPP_MODO` | No (default `apagado`) | `apagado` o `webhook`. Si el modo está activo pero falta alguna de las cuatro variables siguientes, el bot queda apagado y avisa en el log. |
+| `WHATSAPP_TOKEN` | Sí con `webhook` | Token permanente de un usuario del sistema de Meta (se manda como Bearer). **Es un secreto**: solo directo en Render o en el `.env` local; nunca en el repo, el chat ni capturas. El backend no lo imprime en logs. |
+| `WHATSAPP_PHONE_NUMBER_ID` | Sí con `webhook` | Id del número del bot en Meta (no es el número de teléfono). Los avisos que Meta manda de otro número se ignoran. |
+| `WHATSAPP_APP_SECRET` | Sí con `webhook` | Secreto de la app de Meta. **Es un secreto.** Con él se verifica la firma `X-Hub-Signature-256` de cada llamada; si no coincide (o falta), 401. |
+| `WHATSAPP_VERIFY_TOKEN` | Sí con `webhook` | Texto aleatorio de **16 caracteres o más** (`openssl rand -hex 24`) que se escribe también en Meta al configurar el webhook. Con `NODE_ENV=production` y `webhook`, el servidor no arranca sin token, phone number id, app secret ni verify token válidos. |
+| `WHATSAPP_USUARIOS` | Sí para que alguien pueda usarlo | Lista `número:nombreDeUsuario` separada por comas, con el número con código de país y solo dígitos, p. ej. `50370001234:admin`. El nombre es el del usuario del ERP: debe existir, estar **activo** y ser **ADMIN**. |
+| `WHATSAPP_API_VERSION` | No (default `v26.0`) | Versión de la Graph API (`https://graph.facebook.com/<versión>`). |
+
+A quien no esté en `WHATSAPP_USUARIOS` el bot le contesta su número de WhatsApp para que se lo pase a quien administra
+el sistema.
+
+**Webhook en Meta:** URL `https://proyecto-tienda-nbi6.onrender.com/whatsapp/webhook` (en local, la de un túnel),
+"Verify token" = `WHATSAPP_VERIFY_TOKEN` y suscribir el campo **`messages`**. Meta verifica la URL con un `GET`; el
+backend responde el reto solo si el token coincide.
+
+Paso a paso en Meta (app, número de prueba, token permanente, número propio, qué número usar y costo):
+[`whatsapp-meta.md`](whatsapp-meta.md).
+
 ## Frontend (`erp-tienda-frontend/.env.local`)
 
 | Variable | Obligatoria | Descripción |

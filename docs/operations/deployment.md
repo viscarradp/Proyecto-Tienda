@@ -36,6 +36,7 @@ Render y la que usa el ping de la laptop de la tienda.
 | `INITIAL_ADMIN_PASSWORD` | Secreto, solo para el primer arranque con la base sin usuarios (ADR 0003). Se retira después de cambiar la contraseña del admin. |
 | `DB_POOL_MAX` | Opcional (default 5). Instancias x valor deben caber en el límite de conexiones de la base. |
 | Bot de Telegram | Sección 6. |
+| Bot de WhatsApp | Sección 6, al final. |
 
 **No definir** `PORT` (Render lo pone solo y la app lo respeta) ni `ENABLE_SWAGGER` (con `NODE_ENV=production` la
 documentación de la API queda apagada).
@@ -101,6 +102,28 @@ Reglas del bot: [`../domain/bot.md`](../domain/bot.md). En Render se usa el modo
 Telegram llama a `POST /telegram/webhook` con el secreto en el encabezado `X-Telegram-Bot-Api-Secret-Token`; sin él (o
 si no coincide) el backend responde 401. Si el backend está dormido, el primer mensaje tarda en responder mientras
 Render despierta.
+
+### Bot de WhatsApp (mismo bot, otro canal)
+
+Se enciende con sus propias variables en Render; Telegram sigue igual. Reglas del canal:
+[`../domain/bot.md`](../domain/bot.md) y [`configuration.md`](configuration.md). Paso a paso en Meta:
+[`whatsapp-meta.md`](whatsapp-meta.md).
+
+| Variable | Notas |
+|---|---|
+| `WHATSAPP_MODO` | `webhook`. Sin ella el bot de WhatsApp queda apagado. |
+| `WHATSAPP_TOKEN` | Secreto, token permanente de un usuario del sistema de Meta. Obligatorio con `webhook`. |
+| `WHATSAPP_PHONE_NUMBER_ID` | Id del número del bot en Meta. Obligatorio con `webhook`. |
+| `WHATSAPP_APP_SECRET` | Secreto, el de la app de Meta (firma de cada llamada). Obligatorio con `webhook`. |
+| `WHATSAPP_VERIFY_TOKEN` | Secreto, 16 caracteres o más (`openssl rand -hex 24`); el mismo texto va en Meta. Obligatorio con `webhook`. |
+| `WHATSAPP_USUARIOS` | `número:nombreDeUsuario` (ADMIN activo), número con código de país y solo dígitos, separados por coma. |
+| `WHATSAPP_API_VERSION` | Opcional (default `v26.0`). |
+
+En Meta: URL del webhook `https://proyecto-tienda-nbi6.onrender.com/whatsapp/webhook` y campo suscrito `messages`.
+Meta llama con `GET` para verificar (responde el reto solo con el verify token correcto) y con `POST` firmado en
+`X-Hub-Signature-256` (sin firma válida, 401). Si falta alguna variable con `NODE_ENV=production`, el servidor no arranca.
+El backend guarda los mensajes ya vistos en memoria para descartar reenvíos de Meta, lo que basta mientras haya **una
+sola instancia** en Render.
 
 ## 7. Respaldos
 

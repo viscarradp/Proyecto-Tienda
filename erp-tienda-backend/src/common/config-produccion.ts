@@ -12,6 +12,7 @@ const JWT_SECRETS_DE_EJEMPLO = [
 
 export const JWT_SECRET_MIN_LENGTH = 32;
 export const TELEGRAM_SECRET_MIN_LENGTH = 16;
+export const WHATSAPP_VERIFY_TOKEN_MIN_LENGTH = 16;
 
 /**
  * Con NODE_ENV=production exige la configuración mínima segura y falla con un
@@ -58,6 +59,27 @@ export function validarConfigProduccion(
     ) {
       errores.push(
         `TELEGRAM_WEBHOOK_SECRET debe tener al menos ${TELEGRAM_SECRET_MIN_LENGTH} caracteres con TELEGRAM_MODO=webhook.`,
+      );
+    }
+  }
+
+  // Bot de WhatsApp: igual que Telegram, solo se exige algo con el modo webhook.
+  if ((env.WHATSAPP_MODO ?? '').trim().toLowerCase() === 'webhook') {
+    for (const variable of [
+      'WHATSAPP_TOKEN',
+      'WHATSAPP_PHONE_NUMBER_ID',
+      'WHATSAPP_APP_SECRET',
+    ] as const) {
+      if (!(env[variable] ?? '').trim()) {
+        errores.push(`${variable} es obligatoria con WHATSAPP_MODO=webhook.`);
+      }
+    }
+    if (
+      (env.WHATSAPP_VERIFY_TOKEN ?? '').length <
+      WHATSAPP_VERIFY_TOKEN_MIN_LENGTH
+    ) {
+      errores.push(
+        `WHATSAPP_VERIFY_TOKEN debe tener al menos ${WHATSAPP_VERIFY_TOKEN_MIN_LENGTH} caracteres con WHATSAPP_MODO=webhook.`,
       );
     }
   }

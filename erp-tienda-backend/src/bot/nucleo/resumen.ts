@@ -1,4 +1,9 @@
-import { Borrador, LineaBorrador, OrigenPago } from './borrador';
+import {
+  Borrador,
+  huellaBorrador,
+  LineaBorrador,
+  OrigenPago,
+} from './borrador';
 import { Catalogo, PresentacionCat } from './catalogo';
 import { convertirLineaCompra, LineaCompraConvertida } from './conversion';
 import { BotonBot, RespuestaBot } from './contrato';
@@ -302,7 +307,15 @@ export function respuestaBorrador(b: Borrador, cat: Catalogo): RespuestaBot {
 
   let botones: BotonBot[][];
   if (ev.completo) {
-    botones = [[{ texto: 'Sí, guardar', datos: 'guardar' }, BOTON_CANCELAR]];
+    botones = [
+      [
+        {
+          texto: 'Sí, guardar',
+          datos: `guardar:${huellaBorrador(b)}`,
+        },
+        BOTON_CANCELAR,
+      ],
+    ];
   } else if (!b.origen_pago) {
     botones = [
       [

@@ -1,4 +1,4 @@
-import { Borrador } from './borrador';
+import { Borrador, huellaBorrador } from './borrador';
 import { Catalogo } from './catalogo';
 import {
   convertirLotes,
@@ -182,6 +182,52 @@ describe('paquete en el resumen', () => {
     expect(ev.completo).toBe(false);
     expect(ev.faltantes).toContain(
       '¿Cuántas unidades trae cada caja de Galletas?',
+    );
+  });
+});
+
+describe('huella del borrador en el botón guardar', () => {
+  const completo = () => borrador([linea({})]);
+
+  it('el botón trae guardar:<huella de 10 hex> y cabe en 64 bytes', () => {
+    const r = respuestaBorrador(completo(), catalogo);
+    const datos = (r.botones ?? []).flat().map((b) => b.datos);
+    const guardar = datos.find((d) => d.startsWith('guardar'));
+    expect(guardar).toBe(`guardar:${huellaBorrador(completo())}`);
+    expect(guardar).toMatch(/^guardar:[0-9a-f]{10}$/);
+    expect(Buffer.byteLength(guardar!)).toBeLessThanOrEqual(64);
+  });
+
+  it('no depende del orden de las claves (jsonb las reordena)', () => {
+    const a = completo();
+    const reordenado = JSON.parse(
+      JSON.stringify({
+        preguntas: a.preguntas,
+        lineas: a.lineas.map((l) => ({
+          confianza: l.confianza,
+          total_linea: l.total_linea,
+          texto_original: l.texto_original,
+          cantidad: l.cantidad,
+          paquete: l.paquete,
+          presentacion_id: l.presentacion_id,
+          precio_unitario: l.precio_unitario,
+        })),
+        total_factura: a.total_factura,
+        productos_nuevos: a.productos_nuevos,
+        origen_pago: a.origen_pago,
+        proveedor: a.proveedor,
+      }),
+    ) as Borrador;
+    expect(huellaBorrador(reordenado)).toBe(huellaBorrador(a));
+  });
+
+  it('cambia cuando cambia el borrador', () => {
+    const a = completo();
+    expect(huellaBorrador({ ...a, proveedor: 'Otro' })).not.toBe(
+      huellaBorrador(a),
+    );
+    expect(huellaBorrador(borrador([linea({ cantidad: 3 })]))).not.toBe(
+      huellaBorrador(a),
     );
   });
 });

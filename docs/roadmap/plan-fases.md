@@ -4,7 +4,7 @@
 > en el mismo cambio que avanza el trabajo. El detalle de cada lote está en el
 > [backlog del ciclo](backlog-ciclo-2026-11.md); el porqué de cada decisión técnica, en los [ADRs](../decisions/).
 >
-> **Última actualización:** 2026-11-26.
+> **Última actualización:** 2026-11-28.
 
 ## Dónde estamos
 
@@ -13,8 +13,8 @@
   push a `master`. Detalle: [`../operations/deployment.md`](../operations/deployment.md).
 - **Desarrollo en pausa a propósito** para que la tienda use el sistema de verdad. Lo que reporte la tienda pesa más que
   las auditorías para decidir qué sigue.
-- **Hecho:** el ciclo 2026-11 completo (lotes L1–L14 del backlog), las seis olas de la auditoría de UX/UI, el bot de
-  Telegram para registrar compras y la guía e instalador de la laptop del punto de venta.
+- **Hecho:** el ciclo 2026-11 completo (lotes L1–L14 del backlog), las seis olas de la auditoría de UX/UI, el bot para
+  registrar compras por Telegram y por WhatsApp, y la guía e instalador de la laptop del punto de venta.
 - **Falta antes de la primera venta real:** los pasos ⏳ de la lista de abajo.
 
 Desde la ola 6, la dueña entra a "Mi negocio" y su menú dice Mi negocio · Vender · Inventario · Gastos y deudas ·
@@ -43,8 +43,10 @@ Ventas y turnos · Usuarios; la cajera entra a Vender.
    `CAPITAL_DUEÑOS`); en "Mi negocio",
    declarar el efectivo guardado en la bóveda (y hacer un arqueo si hay que ordenarla); abrir el primer turno (el
    primer fondo se registra como aporte de la dueña).
-8. ⏳ **Bot de Telegram (opcional):** crear el bot con @BotFather y la clave de OpenRouter; en Render,
-   `TELEGRAM_MODO=webhook`. Ver [`../domain/bot.md`](../domain/bot.md).
+8. ⏳ **Bot de compras (opcional):** la clave de OpenRouter y al menos un canal. **WhatsApp** (el que usa la dueña):
+   app de Meta, número de prueba para la demo y después un chip propio; en Render, `WHATSAPP_MODO=webhook` y sus
+   variables. Paso a paso: [`../operations/whatsapp-meta.md`](../operations/whatsapp-meta.md). **Telegram:** crear el
+   bot con @BotFather; en Render, `TELEGRAM_MODO=webhook`. Reglas: [`../domain/bot.md`](../domain/bot.md).
 
 ## Cambios de esquema pendientes en Supabase
 
@@ -102,5 +104,6 @@ La forma de trabajo (líder que planea y revisa, subagentes en ramas `feature/*`
 | Auditoría UX/UI y seis olas | 2026-11-25/26 | Cobro seguro, mostrador en el celular, números confiables, sistema visual, accesibilidad, "Mi negocio" | [backlog §4](backlog-ciclo-2026-11.md#4-auditoría-integral-de-uxui-2026-11-25) |
 | Bot de Telegram | 2026-11-26 | Compras por mensaje o foto de la factura, con confirmación de la dueña | [`../domain/bot.md`](../domain/bot.md) |
 | Despliegue | 2026-11-26 | Supabase con el esquema actual, Render + Vercel, laptop del punto de venta en modo kiosco | [`../operations/deployment.md`](../operations/deployment.md), [`../operations/laptop-pos.md`](../operations/laptop-pos.md) |
+| Bot por WhatsApp | 2026-11-28 | Segundo canal del bot con la Cloud API oficial de Meta; "Sí, guardar" de un resumen viejo ya no guarda | [`../domain/bot.md`](../domain/bot.md), [`../operations/whatsapp-meta.md`](../operations/whatsapp-meta.md) |
 
 El relato detallado de cada fase (commits, verificaciones, hallazgos colaterales) quedó en el historial de git.

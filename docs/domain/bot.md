@@ -1,9 +1,10 @@
-# Bot de compras (núcleo)
+# Bot de compras (núcleo, Telegram y WhatsApp)
 
-> Código: el núcleo vive en `erp-tienda-backend/src/bot/nucleo/` y el adaptador de Telegram aparte, en
-> `src/bot/telegram/`; el adaptador solo habla con el núcleo por el contrato de `contrato.ts`.
+> Código: el núcleo vive en `erp-tienda-backend/src/bot/nucleo/` y cada canal es un adaptador aparte:
+> `src/bot/telegram/` y `src/bot/whatsapp/`. Los adaptadores solo hablan con el núcleo por el contrato de `contrato.ts`
+> y conviven: comparten núcleo, memoria y reglas.
 
-La dueña registra **compras de mercadería por chat**: escribe "Compré 2 cajas de coca de lata a 20 cada una y 10 libras
+La dueña registra **compras de mercadería por chat** (Telegram o WhatsApp): escribe "Compré 2 cajas de coca de lata a 20 cada una y 10 libras
 de frijol en 8 dólares, a La Fuente, lo pagué de la gaveta" o manda la **foto de la factura**. El bot le muestra lo que
 entendió y ella confirma con un botón.
 
@@ -20,7 +21,9 @@ entendió y ella confirma con un botón.
 
 `BOT_NUCLEO` provee `BotNucleo { recibirMensaje(EntradaBot), recibirAccion(AccionBot) } → RespuestaBot`. El adaptador ya
 resolvió quién escribe: `usuarioId` es un usuario real, activo y ADMIN (el núcleo lo vuelve a comprobar). Respuestas en
-texto plano, máximo ~3500 caracteres; `botones` son filas de `{ texto, datos }` con `datos` ≤ 64 bytes.
+texto plano, máximo ~3500 caracteres; `botones` son filas de `{ texto, datos }` con `datos` ≤ 64 bytes (el límite de
+Telegram; en WhatsApp viaja como id del botón). El `chatId` identifica el chat y no se repite entre canales: Telegram
+usa su id de chat y WhatsApp `wa:<número>`.
 Se importa `BotNucleoModule` (exporta `BOT_NUCLEO`).
 
 ## Adaptador de Telegram (`src/bot/telegram/`)
@@ -38,6 +41,47 @@ Se importa `BotNucleoModule` (exporta `BOT_NUCLEO`).
 - Un mensaje a la vez por chat; cada botón se vuelve a autorizar. Variables y puesta en marcha:
   [`../operations/configuration.md`](../operations/configuration.md).
 
+## Adaptador de WhatsApp (`src/bot/whatsapp/`)
+
+Usa la **WhatsApp Cloud API oficial de Meta**. Mismo núcleo y mismas reglas que Telegram; cambia solo el canal.
+
+- **Modo** (`WHATSAPP_MODO`): `apagado` (por defecto) o `webhook`. No hay polling. Si el modo está activo y falta el token,
+  el phone number id, el app secret o el verify token, el bot queda apagado y lo avisa en el log (con
+  `NODE_ENV=production` el servidor ni arranca).
+- **Quién puede usarlo:** solo los números de `WHATSAPP_USUARIOS` (`50370001234:admin`, con código de país y solo
+  dígitos), y ese usuario del ERP debe existir, estar activo y ser ADMIN. A cualquier otro le contesta que no está
+  autorizado, con su número, para que se lo pase a quien administra.
+- **Verificación (GET):** al configurar el webhook, Meta llama
+  `GET /whatsapp/webhook?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…`. Si el token coincide con
+  `WHATSAPP_VERIFY_TOKEN` (comparación de tiempo constante) se devuelve el reto como texto plano; si no, 403. Fuera del
+  modo `webhook`, 404.
+- **Firma (POST):** `POST /whatsapp/webhook` es público pero exige `X-Hub-Signature-256: sha256=<hex>`, el HMAC-SHA256 del
+  **cuerpo crudo** con `WHATSAPP_APP_SECRET` (por eso `main.ts` crea la app con `rawBody: true`). Sin firma o si no
+  coincide, 401. Responde 200 de inmediato y procesa aparte. Se procesa `value.messages[]`; los `statuses` y los avisos
+  de otro `phone_number_id` se ignoran. Campo a suscribir en Meta: `messages`.
+- **Repetidos:** si Meta no recibe el 200 a tiempo reenvía el mensaje. Se descarta por `message.id` (wamid) con un
+  conjunto **en memoria**: los últimos 1000 ids o 1 hora. Basta con una sola instancia del backend (Render); con varias
+  habría que moverlo a la base.
+- **Chat:** el `chatId` que ve el núcleo es `wa:<número>`, para no chocar con los chats de Telegram en
+  `bot_conversaciones`.
+- **Texto:** va al núcleo tal cual (el saludo inicial lo maneja el núcleo; no hay `/start`).
+- **Fotos:** acepta `image` y `document` con `image/jpeg` o `image/png`, de **máximo 5 MB** (mismos mensajes que
+  Telegram); el `caption` viaja con la imagen. Se pide el medio a Meta (`GET /{media_id}`), se rechaza por tamaño o tipo
+  y se descarga de inmediato con el mismo token (la URL vence a los 5 minutos), cortando si pasa de 5 MB.
+- **Botones:** hasta 3 botones salen como mensaje interactivo de botones (`reply.id` = `datos`, título de 20 caracteres
+  como máximo; si es más largo se recorta y se avisa en el log). El cuerpo de un interactivo admite **1024 caracteres**:
+  si el resumen es más largo, se manda primero como mensaje normal y luego el interactivo con el cuerpo "Elige una
+  opción:". Si algún día llegaran más de 3 botones, se usa un mensaje de lista (hasta 10 filas, título de 24). Al
+  tocar uno llega `button_reply` (o `list_reply`) y su `id` entra al núcleo como acción. WhatsApp no permite quitar
+  botones de mensajes viejos: por eso "Sí, guardar" lleva la huella del borrador (ver el flujo).
+- **Escribiendo…:** mientras el núcleo trabaja se marca el mensaje como leído con indicador de escritura (de mejor
+  esfuerzo: si falla se registra y se sigue).
+- **Reacciones** (p. ej. 👍 a una respuesta del bot): se ignoran sin responder nada, ni siquiera a quien no está autorizado.
+- **Otros tipos** (notas de voz, stickers, etc.): "Por ahora entiendo texto y fotos de facturas." Las notas de voz quedan
+  para otra ola.
+- Un mensaje a la vez por chat; el token nunca se imprime en logs. Variables y puesta en marcha:
+  [`../operations/configuration.md`](../operations/configuration.md).
+
 ## Flujo
 
 1. **Mensaje** (texto y/o foto) → se arma el contexto (catálogo con ids, memoria de equivalencias, borrador actual) y se
@@ -52,26 +96,32 @@ Se importa `BotNucleoModule` (exporta `BOT_NUCLEO`).
    `Total $48.00 · Proveedor: La Fuente · Pago: gaveta`. Si compró por algo que no es una presentación del catálogo,
    se ve el paquete: `1. 2 Caja (24 Unidad c/u) de Coca-Cola 355ml por $40.00 → 48 unidades a $0.8333`.
 4. **Botones.** Falta el pago: `[Gaveta] [Bóveda] [Quedó fiado]` (`pago:GAVETA|BOVEDA|CREDITO`). Borrador completo:
-   `[Sí, guardar] [Cancelar]` (`guardar`, `cancelar`). El pago "capital de la dueña" solo se fija escribiéndolo.
+   `[Sí, guardar] [Cancelar]` (`guardar:<huella>`, `cancelar`). El pago "capital de la dueña" solo se fija escribiéndolo.
 5. **Guardar:** primero los productos nuevos, luego la compra. Un borrador está completo cuando tiene proveedor, forma de
    pago, todas las líneas resueltas en el catálogo con su total, y precio de venta de cada producto nuevo. Si hay un
    error de reglas se dice en palabras de tienda (gaveta sin caja abierta → "No hay caja abierta. ¿La pagaste de la
    bóveda o quedó fiada?") y el borrador se conserva. Un segundo toque de "guardar" no guarda dos veces (el borrador se
    reclama).
+   **Huella del borrador:** el botón guardar lleva la huella del borrador que se mostró: los primeros 10 caracteres
+   hex del sha256 de su JSON canónico (claves ordenadas a todo nivel, porque `jsonb` las reordena). Si ella corrige la
+   compra y después toca el "Sí, guardar" de un resumen **viejo** (en Telegram solo se quitan los botones del mensaje
+   tocado, y en WhatsApp ninguno), la huella ya no coincide y **no se guarda**: el bot responde "Esa compra cambió
+   después de ese mensaje. Esto es lo que tengo ahora:" con el resumen vigente y sus botones. Un `guardar` sin huella
+   (botón de antes de este cambio) tampoco guarda.
 6. **Respuesta al guardar:** "Listo: compra #N por $X." + los `avisos` de registrar y avisar + `[Deshacer]`
    (`deshacer:<id>`).
-7. **Deshacer:** anula la compra con `ComprasService.anular` y el motivo "Deshecho desde Telegram". Solo si la compra es
+7. **Deshacer:** anula la compra con `ComprasService.anular` y el motivo "Deshecho desde Telegram" (o "Deshecho desde WhatsApp" en los chats `wa:`). Solo si la compra es
    del mismo usuario y de hace menos de 10 minutos; después, se corrige desde la app.
 8. `/cancelar` o "cancelar" descarta el borrador. Un borrador de más de 24 h se descarta solo.
 
 ### Mapa de pago
 
-| Bot | `estado_pago` | `origen_fondos` |
-|---|---|---|
-| `GAVETA` | `PAGADO` | `CAJA_POS` |
-| `BOVEDA` | `PAGADO` | `CAJA_GENERAL` |
-| `CAPITAL` | `PAGADO` | `CAPITAL_DUEÑOS` |
-| `CREDITO` | `AL_CREDITO` | (se ignora; queda `CREDITO` y nace la deuda) |
+| Bot       | `estado_pago` | `origen_fondos`                              |
+| --------- | ------------- | -------------------------------------------- |
+| `GAVETA`  | `PAGADO`      | `CAJA_POS`                                   |
+| `BOVEDA`  | `PAGADO`      | `CAJA_GENERAL`                               |
+| `CAPITAL` | `PAGADO`      | `CAPITAL_DUEÑOS`                             |
+| `CREDITO` | `AL_CREDITO`  | (se ignora; queda `CREDITO` y nace la deuda) |
 
 ### Conversión
 
@@ -145,11 +195,11 @@ Definidas en [`../architecture/data-model.md`](../architecture/data-model.md).
 
 ## Variables de entorno
 
-| Variable | Para qué |
-|---|---|
-| `OPENROUTER_API_KEY` | Clave de OpenRouter. Sin ella el bot responde "No pude leer eso ahora". |
-| `OPENROUTER_MODEL` | Modelo para texto (ID exacto de OpenRouter). |
-| `OPENROUTER_MODEL_VISION` | Modelo para fotos (opcional; si falta usa `OPENROUTER_MODEL`, que entonces debe aceptar imágenes). |
+| Variable                     | Para qué                                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`         | Clave de OpenRouter. Sin ella el bot responde "No pude leer eso ahora".                                                |
+| `OPENROUTER_MODEL`           | Modelo para texto (ID exacto de OpenRouter).                                                                           |
+| `OPENROUTER_MODEL_VISION`    | Modelo para fotos (opcional; si falta usa `OPENROUTER_MODEL`, que entonces debe aceptar imágenes).                     |
 | `OPENROUTER_DATA_COLLECTION` | Opcional. `deny` (default) o `allow`. Si un modelo no tiene proveedores que cumplan `deny`, OpenRouter responde error. |
 
 Timeout de 60 s por llamada. Se pide `response_format: json_object`.
@@ -158,4 +208,8 @@ Timeout de 60 s por llamada. Se pide `response_format: json_object`.
 
 - Unitarios: `conversion.spec.ts`, `borrador.spec.ts` (validador, alias, unión de borradores), `resumen.spec.ts`
   (paquete, pregunta de unidades).
-- e2e: `test/bot-nucleo.e2e-spec.ts`, con un `ClienteLlm` falso (sin red).
+- e2e: `test/bot-nucleo.e2e-spec.ts`, con un `ClienteLlm` falso (sin red); incluye la huella de "guardar" de un resumen
+  viejo. Webhooks: `test/telegram-webhook.e2e-spec.ts` y `test/whatsapp-webhook.e2e-spec.ts` (verificación GET, firma,
+  modo apagado).
+- Unitarios de WhatsApp: `whatsapp.api.spec.ts` (con `fetch` simulado), `whatsapp.despachador.spec.ts`,
+  `whatsapp.controller.spec.ts` (GET y firma con cuerpo crudo) y `config-produccion-whatsapp.spec.ts`.

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { redondearA } from './conversion';
 
 export type OrigenPago = 'GAVETA' | 'BOVEDA' | 'CREDITO' | 'CAPITAL';
@@ -53,6 +54,31 @@ export interface Borrador {
   productos_nuevos: ProductoNuevoBorrador[];
   total_factura: number | null;
   preguntas: string[];
+}
+
+/** JSON con las claves ordenadas a todo nivel (jsonb de Postgres reordena las claves). */
+function jsonCanonico(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(jsonCanonico).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    const partes = Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${jsonCanonico(o[k])}`);
+    return `{${partes.join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+}
+
+/**
+ * Huella corta (10 hex) del borrador: va en el botón "guardar" para saber qué
+ * borrador estaba mirando ella al tocarlo. Estable ante el orden de las claves.
+ */
+export function huellaBorrador(b: Borrador): string {
+  return createHash('sha256')
+    .update(jsonCanonico(b))
+    .digest('hex')
+    .slice(0, 10);
 }
 
 /** Lo que el validador necesita saber del catálogo. */
