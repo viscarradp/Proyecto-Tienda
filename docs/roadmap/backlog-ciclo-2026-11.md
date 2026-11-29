@@ -49,6 +49,10 @@ Mejoras de la dueña que también esperan al uso real (auditoría de UX/UI):
   ([`whatsapp-meta.md`](../operations/whatsapp-meta.md)). Para el número propio falta una página de política de
   privacidad (Meta la pide para poner la app en modo "Activo"). Notas de voz: otra ola, si la demo muestra que ella las
   usa. Telegram queda disponible con su propio modo `webhook`.
+- **Unitario intermitente del bot de WhatsApp:** `src/bot/whatsapp/whatsapp.controller.spec.ts` es el único spec unitario
+  que usa supertest sobre una app sin `listen`, con el mismo riesgo de caer en un puerto de otro programa (falló 1 de 5
+  corridas completas de unitarios el 2026-11-29; sola pasa siempre). Arreglo de una línea: `await app.listen(0,
+  '127.0.0.1')` en lugar de `app.init()`. No se tocó porque `src/bot/**` estaba en otra rama.
 - **Textos y comentarios viejos en el código** (encontrados al revisar la documentación el 2026-11-26):
   - `erp-tienda-frontend/lib/api.ts:53`: el mensaje sin conexión dice «Venta durante un apagón»; la pantalla ya dice
     «Venta del cuaderno». Este sí lo ve la cajera.
@@ -88,9 +92,10 @@ Mejoras de la dueña que también esperan al uso real (auditoría de UX/UI):
 ## 3. Lotes del ciclo
 
 Todos ✅. Cada lote se verificó con lint, build, unitarios, e2e y, si tocaba la interfaz, en el navegador. Última corrida
-completa (2026-11-28, con el bot por WhatsApp): 170 unitarios y 311 e2e en verde. En una corrida previa ese mismo día
-falló una vez `ventas-sin-costo.e2e-spec.ts` (`ventas_sin_costo` vino vacío); pasó sola y en la corrida completa
-siguiente. Intermitente: revisar si se repite.
+completa (2026-11-29, con las e2e estables): 311 e2e en verde. Las fallas intermitentes de la suite e2e (la de
+`ventas-sin-costo.e2e-spec.ts` del 2026-11-28, con `ventas_sin_costo` vacío, encaja con ellas) tenían tres causas, ya corregidas:
+fuga de conexiones del pool, peticiones de las pruebas que caían en otro programa de la Mac y suites que dependían del
+orden en que corrían ([`testing.md`](../operations/testing.md)).
 
 | Lote | Qué resolvió | IDs | Rama |
 |---|---|---|---|
@@ -116,6 +121,7 @@ siguiente. Intermitente: revisar si se repite.
 | UX-01 | Login desde el celular por la red local (cookie `Secure` solo con HTTPS) — 2026-11-25 | UX-01 | `feature/ux01-celular-red-local` |
 | Pulido de entrega | Textos del login, `/` directo a la app, esqueletos de carga, avisos que no tapan el cobro — 2026-11-25 | UX-02, UX-30 | `feature/pulido-entrega` |
 | Fase 5 | Reglas vigentes por tema en `domain/`, proyectos cerrados a `historial/` | NEG-06/07 | `feature/fase5-documentacion` |
+| Estabilidad e2e | Las e2e fallaban al azar: pool que no se cerraba (pico de ~92 de 100 conexiones), peticiones de supertest que caían en otro programa de la Mac y suites acopladas por el orden | — | `feature/e2e-estables` |
 
 ## 4. Auditoría integral de UX/UI (2026-11-25)
 
