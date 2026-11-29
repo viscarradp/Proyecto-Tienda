@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from './../src/app.module';
 import { BOT_NUCLEO } from './../src/bot/nucleo/contrato';
 import { WhatsappApi } from './../src/bot/whatsapp/whatsapp.api';
+import { iniciarEnLoopback } from './helpers/e2e-setup';
 
 const APP_SECRET = 'secreto-de-app-de-prueba';
 const VERIFY_TOKEN = 'verify-token-de-prueba-123456';
@@ -49,7 +50,7 @@ describe('/whatsapp/webhook (e2e)', () => {
       .compile();
     // Igual que main.ts: la firma se verifica sobre el cuerpo crudo.
     const app = moduleFixture.createNestApplication({ rawBody: true });
-    await app.init();
+    await iniciarEnLoopback(app);
     return app;
   }
 

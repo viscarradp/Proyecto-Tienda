@@ -4,6 +4,7 @@ import request from 'supertest';
 import { AppModule } from './../src/app.module';
 import { BOT_NUCLEO } from './../src/bot/nucleo/contrato';
 import { TelegramApi } from './../src/bot/telegram/telegram.api';
+import { iniciarEnLoopback } from './helpers/e2e-setup';
 
 const SECRETO = 'secreto-de-prueba-123456';
 
@@ -37,7 +38,7 @@ describe('POST /telegram/webhook (e2e)', () => {
       )
       .compile();
     app = moduleFixture.createNestApplication();
-    await app.init();
+    await iniciarEnLoopback(app);
     // El admin sembrado se llama "admin"; el e2e lo autoriza como usuario de Telegram.
     process.env.TELEGRAM_USUARIOS = '4242:admin';
   });
