@@ -26,8 +26,12 @@ export class PrismaService
         `Error en una conexión ociosa del pool: ${err.message}`,
       );
     });
+    // Con un Pool externo, `$disconnect()` NO lo cierra a menos que se pida
+    // `disposeExternalPool` (adapter-pg 7.x): sin esto cada `app.close()` deja
+    // sus conexiones abiertas hasta `idleTimeoutMillis`, y la suite e2e (una
+    // app por archivo, en un solo proceso) agota `max_connections`.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    const adapter = new PrismaPg(pool as any);
+    const adapter = new PrismaPg(pool as any, { disposeExternalPool: true });
     super({ adapter, log: ['error'] });
   }
 

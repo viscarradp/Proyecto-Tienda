@@ -16,7 +16,12 @@ import {
   MensajeLlm,
   RespuestaChat,
 } from '../src/bot/nucleo/llm/cliente-llm';
-import { ensureNoOpenShift, loginAsAdmin } from './helpers/e2e-setup';
+import {
+  ensureNoOpenShift,
+  iniciarEnLoopback,
+  limpiarBaseDeDatos,
+  loginAsAdmin,
+} from './helpers/e2e-setup';
 
 interface WithId {
   id: number;
@@ -142,6 +147,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
   }
 
   beforeAll(async () => {
+    await limpiarBaseDeDatos();
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule, BotNucleoModule],
     })
@@ -156,7 +162,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    await iniciarEnLoopback(app);
     prisma = app.get(PrismaService);
     bot = app.get<BotNucleo>(BOT_NUCLEO);
     admin = await loginAsAdmin(app);

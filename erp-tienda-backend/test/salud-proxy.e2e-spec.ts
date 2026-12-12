@@ -6,6 +6,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import request from 'supertest';
 import { AppModule } from './../src/app.module';
 import { aplicarTrustProxy } from './../src/common/config-produccion';
+import { iniciarEnLoopback } from './helpers/e2e-setup';
 
 describe('GET /salud (e2e)', () => {
   let app: NestExpressApplication;
@@ -15,7 +16,7 @@ describe('GET /salud (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleFixture.createNestApplication<NestExpressApplication>();
-    await app.init();
+    await iniciarEnLoopback(app);
   });
 
   afterAll(async () => {
@@ -55,7 +56,7 @@ describe('TRUST_PROXY y rate-limit por IP (e2e)', () => {
     }).compile();
     const app = moduleFixture.createNestApplication<NestExpressApplication>();
     aplicarTrustProxy(app, trustProxy);
-    await app.init();
+    await iniciarEnLoopback(app);
     return app;
   }
 
