@@ -4,7 +4,7 @@
 > en el mismo cambio que avanza el trabajo. El detalle de cada lote está en el
 > [backlog del ciclo](backlog-ciclo-2026-11.md); el porqué de cada decisión técnica, en los [ADRs](../decisions/).
 >
-> **Última actualización:** 2026-11-28.
+> **Última actualización:** 2026-12-11.
 
 ## Dónde estamos
 
@@ -13,8 +13,10 @@
   push a `master`. Detalle: [`../operations/deployment.md`](../operations/deployment.md).
 - **Desarrollo en pausa a propósito** para que la tienda use el sistema de verdad. Lo que reporte la tienda pesa más que
   las auditorías para decidir qué sigue.
-- **Hecho:** el ciclo 2026-11 completo (lotes L1–L14 del backlog), las seis olas de la auditoría de UX/UI, el bot para
-  registrar compras por Telegram y por WhatsApp, y la guía e instalador de la laptop del punto de venta.
+- **Hecho:** el ciclo 2026-11 completo (lotes L1–L14 del backlog), las seis olas de la auditoría de UX/UI, el bot
+  asistente operativo por Telegram y WhatsApp (compras, productos, categorías, ediciones, gastos, abonos, mermas y
+  consultas de negocio), PWA instalable con aviso `/offline`, página pública `/privacidad` para Meta, pruebas e2e
+  estables y la guía e instalador de la laptop del punto de venta.
 - **Falta antes de la primera venta real:** los pasos ⏳ de la lista de abajo.
 
 Desde la ola 6, la dueña entra a "Mi negocio" y su menú dice Mi negocio · Vender · Inventario · Gastos y deudas ·

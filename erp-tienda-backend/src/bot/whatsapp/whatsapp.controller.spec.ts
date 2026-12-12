@@ -27,7 +27,7 @@ describe('WhatsappController', () => {
       providers: [{ provide: WhatsappService, useValue: servicio }],
     }).compile();
     app = moduleRef.createNestApplication({ rawBody: true });
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
 
   afterAll(async () => {
