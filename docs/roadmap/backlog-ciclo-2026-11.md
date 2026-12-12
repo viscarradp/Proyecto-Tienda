@@ -58,6 +58,13 @@ Mejoras de la dueña que también esperan al uso real (auditoría de UX/UI):
     `0009-testing-docker-ci.md`).
   - `main.ts:21` y `common/config-produccion.ts:75`: dicen Cloud Run; hoy es Render.
 
+### Por analizar con el usuario
+
+- **PWA para el celular** (pedida el 2026-11-29, después de cerrar el bot agente): instalar el sistema como app desde
+  el navegador. Hoy no hay `manifest` ni service worker; el frontend ya se adapta al celular (menú inferior, mostrador a
+  375 px). Analizar qué gana la tienda frente a abrirlo en el navegador, qué pasa sin internet (modo contingencia) y
+  qué exige Next 16.
+
 ### Nivel 3 — lo que la tienda no ve
 
 - Código muerto y archivos sueltos (COD-24, ARQ-20).

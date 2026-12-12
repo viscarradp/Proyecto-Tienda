@@ -33,18 +33,53 @@ export interface LineaBorrador {
   confianza: Confianza;
 }
 
+/** Una presentación de venta de un producto nuevo (factor = cuántas unidades base trae). */
+export interface PresentacionVenta {
+  descripcion: string;
+  factor: number;
+  /** null = no lo dijo (el sistema pregunta). */
+  precio_venta: number | null;
+  /** Solo dígitos. */
+  codigo_barras: string | null;
+}
+
 export interface ProductoNuevoBorrador {
   texto_original: string;
   nombre: string;
+  /** Solo categorías existentes. null = queda "Por revisar". */
+  categoria_id?: number | null;
+  /** Lo que compró ("Caja", "Unidad"). */
   descripcion_presentacion: string;
   /** Cuántas unidades sueltas trae lo comprado. null = no lo dijo (el sistema pregunta). */
   factor: number | null;
-  /** Cómo se vende suelto ("Unidad", "Libra"). null = "Unidad". */
+  /** Legado: cómo se vende suelto. Hoy va en `presentaciones_venta`. */
   unidad_venta: string | null;
   cantidad: number;
   total_linea: number | null;
-  /** Precio de venta de la unidad suelta (la presentación de factor 1). */
+  /** Legado: precio de la unidad suelta. Hoy va en `presentaciones_venta`. */
   precio_venta: number | null;
+  /** Con qué presentaciones se vende. Ausente en borradores viejos: ver `presentacionesVentaDe`. */
+  presentaciones_venta?: PresentacionVenta[];
+}
+
+/** Presentaciones de venta de un producto nuevo (los borradores viejos solo traen `precio_venta`). */
+export function presentacionesVentaDe(
+  p: Pick<
+    ProductoNuevoBorrador,
+    'presentaciones_venta' | 'precio_venta' | 'unidad_venta'
+  >,
+): PresentacionVenta[] {
+  if (p.presentaciones_venta && p.presentaciones_venta.length > 0) {
+    return p.presentaciones_venta;
+  }
+  return [
+    {
+      descripcion: p.unidad_venta ?? 'Unidad',
+      factor: 1,
+      precio_venta: p.precio_venta,
+      codigo_barras: null,
+    },
+  ];
 }
 
 export interface Borrador {
@@ -56,8 +91,19 @@ export interface Borrador {
   preguntas: string[];
 }
 
+export function borradorVacio(): Borrador {
+  return {
+    proveedor: null,
+    origen_pago: null,
+    lineas: [],
+    productos_nuevos: [],
+    total_factura: null,
+    preguntas: [],
+  };
+}
+
 /** JSON con las claves ordenadas a todo nivel (jsonb de Postgres reordena las claves). */
-function jsonCanonico(v: unknown): string {
+export function jsonCanonico(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(jsonCanonico).join(',')}]`;
   if (v !== null && typeof v === 'object') {
     const o = v as Record<string, unknown>;
@@ -94,9 +140,9 @@ const MAX_DINERO = 999999.99;
 const MAX_CANTIDAD = 99999;
 const MAX_UNIDADES_PAQUETE = 10000;
 
-type Obj = Record<string, unknown>;
+export type Obj = Record<string, unknown>;
 
-function esObj(v: unknown): v is Obj {
+export function esObj(v: unknown): v is Obj {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
@@ -111,7 +157,7 @@ export function extraerJson(crudo: string): unknown {
   return JSON.parse(t.slice(ini, fin + 1));
 }
 
-function texto(
+export function texto(
   v: unknown,
   campo: string,
   max: number,
@@ -131,7 +177,7 @@ function texto(
   return t;
 }
 
-function numero(
+export function numero(
   v: unknown,
   campo: string,
   opts: { max: number; obligatorio: boolean; decimales?: number },
@@ -148,6 +194,61 @@ function numero(
   return redondearA(v, opts.decimales ?? 2);
 }
 
+/** Código de barras: solo dígitos (se aceptan espacios y guiones sueltos). */
+export function limpiarCodigoBarras(v: string): string | null {
+  const t = v.replace(/[\s-]/g, '');
+  return /^\d{1,50}$/.test(t) ? t : null;
+}
+
+export const MAX_PRESENTACIONES = 20;
+const MAX_FACTOR_VENTA = 99999;
+
+/**
+ * Valida una presentación de venta que propone el modelo. Un precio ≤ 0 es "no lo
+ * dijo" (null); un código con letras es un error (el modelo lo corrige).
+ */
+export function validarPresentacionVenta(
+  v: unknown,
+  campo: string,
+): PresentacionVenta {
+  if (!esObj(v)) throw new Error(`${campo} debe ser un objeto`);
+  const descripcion = texto(v.descripcion, `${campo}.descripcion`, 100, true)!;
+  const factor = numero(
+    v.factor === undefined ? 1 : v.factor,
+    `${campo}.factor`,
+    {
+      max: MAX_FACTOR_VENTA,
+      obligatorio: true,
+      decimales: 3,
+    },
+  )!;
+  const precio =
+    typeof v.precio_venta === 'number' && !(v.precio_venta > 0)
+      ? null
+      : v.precio_venta;
+  const precio_venta = numero(precio, `${campo}.precio_venta`, {
+    max: MAX_DINERO,
+    obligatorio: false,
+  });
+  let codigo_barras: string | null = null;
+  if (v.codigo_barras !== null && v.codigo_barras !== undefined) {
+    if (
+      typeof v.codigo_barras !== 'string' &&
+      typeof v.codigo_barras !== 'number'
+    ) {
+      throw new Error(`${campo}.codigo_barras debe ser texto o null`);
+    }
+    const t = String(v.codigo_barras).trim();
+    if (t !== '') {
+      codigo_barras = limpiarCodigoBarras(t);
+      if (codigo_barras === null) {
+        throw new Error(`${campo}.codigo_barras debe tener solo números`);
+      }
+    }
+  }
+  return { descripcion, factor, precio_venta, codigo_barras };
+}
+
 /**
  * Valida con tipos estrictos la salida del modelo. Un error de forma devuelve
  * `ok: false` (el servicio reintenta una vez con ese mensaje). Una
@@ -158,9 +259,23 @@ export function validarSalidaModelo(
   crudo: string,
   catalogo: CatalogoIds,
 ): ResultadoValidacion {
+  try {
+    return validarObjetoModelo(extraerJson(crudo), catalogo);
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : 'Respuesta no válida',
+    };
+  }
+}
+
+/** Lo mismo con el objeto ya leído (los argumentos de `proponer_compra`). */
+export function validarObjetoModelo(
+  raiz: unknown,
+  catalogo: CatalogoIds & { tieneCategoria?(id: number): boolean },
+): ResultadoValidacion {
   const advertencias: string[] = [];
   try {
-    const raiz = extraerJson(crudo);
     if (!esObj(raiz)) throw new Error('La respuesta debe ser un objeto JSON');
 
     const proveedor = texto(raiz.proveedor, 'proveedor', 150, false);
@@ -274,11 +389,77 @@ export function validarSalidaModelo(
         const c = `productos_nuevos[${i}]`;
         if (!esObj(p)) throw new Error(`${c} debe ser un objeto`);
         const nombre = texto(p.nombre, `${c}.nombre`, 150, true)!;
+        const cantidad = numero(p.cantidad, `${c}.cantidad`, {
+          max: MAX_CANTIDAD,
+          obligatorio: true,
+          decimales: 3,
+        })!;
+        let total_linea = numero(p.total_linea, `${c}.total_linea`, {
+          max: MAX_DINERO,
+          obligatorio: false,
+        });
+        const precio_unitario = numero(
+          p.precio_unitario,
+          `${c}.precio_unitario`,
+          { max: MAX_DINERO, obligatorio: false, decimales: 4 },
+        );
+        if (total_linea === null && precio_unitario !== null) {
+          total_linea = redondearA(precio_unitario * cantidad, 2);
+        }
+        const precio_venta = numero(
+          typeof p.precio_venta === 'number' && !(p.precio_venta > 0)
+            ? null
+            : p.precio_venta,
+          `${c}.precio_venta`,
+          { max: MAX_DINERO, obligatorio: false },
+        );
+        const unidad_venta = texto(
+          p.unidad_venta,
+          `${c}.unidad_venta`,
+          100,
+          false,
+        );
+        const venta = p.presentaciones_venta ?? [];
+        if (!Array.isArray(venta) || venta.length > MAX_PRESENTACIONES) {
+          throw new Error(
+            `${c}.presentaciones_venta debe ser un arreglo de máximo ${MAX_PRESENTACIONES}`,
+          );
+        }
+        const presentaciones_venta: PresentacionVenta[] =
+          venta.length > 0
+            ? venta.map((v, j) =>
+                validarPresentacionVenta(v, `${c}.presentaciones_venta[${j}]`),
+              )
+            : [
+                {
+                  descripcion: unidad_venta ?? 'Unidad',
+                  factor: 1,
+                  precio_venta,
+                  codigo_barras: null,
+                },
+              ];
+        let categoria_id: number | null = null;
+        if (p.categoria_id !== null && p.categoria_id !== undefined) {
+          if (
+            typeof p.categoria_id !== 'number' ||
+            !Number.isInteger(p.categoria_id)
+          ) {
+            throw new Error(`${c}.categoria_id debe ser un entero o null`);
+          }
+          if (catalogo.tieneCategoria?.(p.categoria_id) ?? true) {
+            categoria_id = p.categoria_id;
+          } else {
+            advertencias.push(
+              `"${nombre}": el modelo usó una categoría (${p.categoria_id}) que no existe.`,
+            );
+          }
+        }
         return {
           texto_original:
             texto(p.texto_original, `${c}.texto_original`, 200, false) ??
             nombre,
           nombre,
+          categoria_id,
           descripcion_presentacion:
             texto(
               p.descripcion_presentacion,
@@ -292,20 +473,11 @@ export function validarSalidaModelo(
             obligatorio: false,
             decimales: 3,
           }),
-          unidad_venta: texto(p.unidad_venta, `${c}.unidad_venta`, 100, false),
-          cantidad: numero(p.cantidad, `${c}.cantidad`, {
-            max: MAX_CANTIDAD,
-            obligatorio: true,
-            decimales: 3,
-          })!,
-          total_linea: numero(p.total_linea, `${c}.total_linea`, {
-            max: MAX_DINERO,
-            obligatorio: false,
-          }),
-          precio_venta: numero(p.precio_venta, `${c}.precio_venta`, {
-            max: MAX_DINERO,
-            obligatorio: false,
-          }),
+          unidad_venta,
+          cantidad,
+          total_linea,
+          precio_venta,
+          presentaciones_venta,
         };
       },
     );
@@ -345,4 +517,24 @@ export function validarSalidaModelo(
       error: e instanceof Error ? e.message : 'Respuesta no válida',
     };
   }
+}
+
+/** Une la interpretación nueva con el borrador anterior (si lo había). */
+export function unirBorradores(
+  previo: Borrador | null,
+  nuevo: Borrador,
+): Borrador {
+  if (!previo) return nuevo;
+  const trajoProductos =
+    nuevo.lineas.length > 0 || nuevo.productos_nuevos.length > 0;
+  return {
+    proveedor: nuevo.proveedor ?? previo.proveedor,
+    origen_pago: nuevo.origen_pago ?? previo.origen_pago,
+    lineas: trajoProductos ? nuevo.lineas : previo.lineas,
+    productos_nuevos: trajoProductos
+      ? nuevo.productos_nuevos
+      : previo.productos_nuevos,
+    total_factura: nuevo.total_factura ?? previo.total_factura,
+    preguntas: nuevo.preguntas,
+  };
 }

@@ -85,7 +85,10 @@ Si lo que el cliente pide no está en el catálogo, la cajera lo da de alta con 
 sola) con una presentación "Unidad" (factor 1; el nombre es opcional, p. ej. "Libra") y `productos.por_revisar = true`.
 La dueña lo completa y lo marca revisado (`PATCH /productos/:id` con `por_revisar: false`, solo ADMIN). Un código de
 barras repetido da 409 con el nombre del producto que ya lo tiene. Como no tiene lotes, su primera venta genera deuda
-de stock con costo estimado 0 hasta que se registre la compra.
+de stock con costo estimado 0 hasta que se registre la compra. La dueña también puede dar de alta un producto por el bot
+de chat, ahora con **varias presentaciones** de venta (con categoría usa `create`; sin ella, "Por revisar" con
+`createRapido` si trae una presentación o `createPorRevisar` si trae varias), también desde una compra de algo que no
+existe (compra por impulso): ver [`bot.md`](bot.md#agregar-un-producto-por-el-bot-solo-admin).
 
 ## Compras (solo ADMIN)
 

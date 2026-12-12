@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateProductoDto } from './dto/create-producto.dto';
 import { UpdateProductoDto } from './dto/update-producto.dto';
 import { CreateProductoRapidoDto } from './dto/create-producto-rapido.dto';
+import { PresentacionNuevaDto } from './dto/presentacion-nueva.dto';
 
 /** Categoría donde caen los productos dados de alta a las prisas. */
 export const CATEGORIA_POR_REVISAR = 'Por revisar';
@@ -105,6 +106,62 @@ export class ProductosService {
         error.code === 'P2002'
       ) {
         await this.validarCodigoLibre(codigo);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Alta "por revisar" con VARIAS presentaciones (la usa el bot cuando la dueña
+   * da de alta un producto sin categoría y con más de una presentación de venta,
+   * p. ej. "Unidad" y "Paquete de 3"): `createRapido` solo admite una. Mismo
+   * efecto: categoría "Por revisar", `por_revisar = true`, un código de barras
+   * repetido da 409 y no se crea nada (una sola operación anidada).
+   */
+  async createPorRevisar(
+    nombre: string,
+    presentaciones: PresentacionNuevaDto[],
+  ) {
+    const codigos = presentaciones
+      .map((p) => p.codigo_barras)
+      .filter((c): c is string => !!c);
+    if (new Set(codigos).size !== codigos.length) {
+      throw new ConflictException(
+        'El mismo código de barras está en dos presentaciones',
+      );
+    }
+    for (const codigo of codigos) await this.validarCodigoLibre(codigo);
+
+    try {
+      const categoria = await this.prisma.categorias.upsert({
+        where: { nombre: CATEGORIA_POR_REVISAR },
+        update: {},
+        create: { nombre: CATEGORIA_POR_REVISAR },
+      });
+      return await this.prisma.productos.create({
+        data: {
+          nombre,
+          categoria_id: categoria.id,
+          por_revisar: true,
+          presentaciones: {
+            create: presentaciones.map((p) => ({
+              descripcion: p.descripcion,
+              factor_conversion: p.factor_conversion,
+              precio_venta: p.precio_venta,
+              codigo_barras: p.codigo_barras ?? null,
+            })),
+          },
+        },
+        include: { categorias: true, presentaciones: true },
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        // Otra persona dio de alta el mismo código justo ahora.
+        for (const codigo of codigos) await this.validarCodigoLibre(codigo);
+        throw new ConflictException('El código de barras ya existe');
       }
       throw error;
     }

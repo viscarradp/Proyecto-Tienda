@@ -14,6 +14,7 @@ import {
   ClienteLlm,
   ErrorLlm,
   MensajeLlm,
+  RespuestaChat,
 } from '../src/bot/nucleo/llm/cliente-llm';
 import { ensureNoOpenShift, loginAsAdmin } from './helpers/e2e-setup';
 
@@ -21,13 +22,44 @@ interface WithId {
   id: number;
 }
 
-/** Cliente de IA falso: respuestas fijas, sin red. */
+/**
+ * Cliente de IA falso con guion, sin red. `cola.push(json)` le enseña que, ante
+ * el siguiente mensaje, el agente llama a `proponer_compra` con ese JSON y luego
+ * responde "Listo."; también acepta un Error o una respuesta de chat completa.
+ */
 class LlmFalso implements ClienteLlm {
-  cola: (string | Error)[] = [];
+  private guion: (RespuestaChat | Error)[] = [];
+  private n = 0;
   llamadas: MensajeLlm[][] = [];
-  interpretar(mensajes: MensajeLlm[]): Promise<string> {
-    this.llamadas.push(mensajes);
-    const siguiente = this.cola.shift();
+  cola = {
+    push: (...xs: (string | Error | RespuestaChat)[]) => {
+      for (const x of xs) {
+        if (typeof x === 'string') {
+          this.guion.push(
+            {
+              texto: null,
+              llamadas: [
+                {
+                  id: `c${++this.n}`,
+                  nombre: 'proponer_compra',
+                  argumentos: x,
+                },
+              ],
+            },
+            { texto: 'Listo.', llamadas: [] },
+          );
+        } else {
+          this.guion.push(x);
+        }
+      }
+    },
+  };
+  vaciar() {
+    this.guion = [];
+  }
+  chat(mensajes: MensajeLlm[]): Promise<RespuestaChat> {
+    this.llamadas.push([...mensajes]);
+    const siguiente = this.guion.shift();
     if (siguiente === undefined) return Promise.reject(new Error('sin cola'));
     if (siguiente instanceof Error) return Promise.reject(siguiente);
     return Promise.resolve(siguiente);
@@ -154,7 +186,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
 
   afterEach(async () => {
     await prisma.bot_conversaciones.deleteMany({ where: { chat_id: chatId } });
-    llm.cola = [];
+    llm.vaciar();
   });
 
   const borradorDosLineas = () =>
@@ -260,11 +292,6 @@ describe('Núcleo del bot de compras (e2e)', () => {
     );
     const r = await msg('1 caja de coca de lata en 20');
     expect(r.texto).toContain('1 Caja (24 c/u) de Coca-Cola 355ml');
-    // La memoria viajó al modelo
-    const ultima = llm.llamadas[llm.llamadas.length - 1];
-    expect(JSON.stringify(ultima)).toContain(
-      `(proveedor la fuente) -> ${cocaCaja}`,
-    );
   });
 
   it('5. producto nuevo: pregunta el precio de venta y se crea "por revisar"', async () => {
@@ -304,7 +331,7 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(hayGuardar(r2)).toBe(true);
     // El borrador previo viajó como contexto
     const ultima = llm.llamadas[llm.llamadas.length - 1];
-    expect(JSON.stringify(ultima)).toContain('BORRADOR ACTUAL');
+    expect(JSON.stringify(ultima)).toContain('PROPUESTA ACTUAL');
     expect(JSON.stringify(ultima)).toContain('galletas marilu');
 
     const r3 = await tocarGuardar(r2);
@@ -379,25 +406,22 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(ajena.texto).toContain('No encuentro esa compra');
   });
 
-  it('7. JSON inválido del modelo: reintenta una vez y responde con amabilidad', async () => {
+  it('7. el agente se pasa del límite de llamadas: responde con amabilidad y no guarda nada', async () => {
     llm.llamadas.length = 0;
-    llm.cola.push('esto no es json', '{"lineas": "dos cajas"}');
+    for (let i = 0; i < 8; i++) {
+      llm.cola.push({
+        texto: null,
+        llamadas: [
+          { id: `x${i}`, nombre: 'listar_categorias', argumentos: '{}' },
+        ],
+      });
+    }
     const r = await msg('compré cosas');
     expect(r.texto).toContain('No pude leer eso ahora');
-    expect(llm.llamadas).toHaveLength(2);
-    // El segundo intento lleva el error de validación
-    expect(JSON.stringify(llm.llamadas[1])).toContain(
-      'Tu respuesta no es válida',
-    );
+    expect(llm.llamadas).toHaveLength(6);
     expect(
       await prisma.bot_conversaciones.count({ where: { chat_id: chatId } }),
     ).toBe(0);
-  });
-
-  it('7b. si el primer JSON falla pero el reintento sirve, sigue normal', async () => {
-    llm.cola.push('basura', borradorDosLineas());
-    const r = await msg('2 cajas de coca');
-    expect(r.texto).toContain('Esto entendí');
   });
 
   it('7c. fallo de red o cuota de la IA: respuesta amable, el borrador se conserva', async () => {
@@ -513,10 +537,15 @@ describe('Núcleo del bot de compras (e2e)', () => {
     expect(r.texto).toContain('Esto lo hace la dueña');
   });
 
-  it('11. texto vacío: muestra la ayuda sin llamar a la IA', async () => {
+  it('11. texto vacío: muestra el menú sin llamar a la IA', async () => {
     llm.llamadas.length = 0;
     const r = await msg('');
-    expect(r.texto).toContain('Cuéntame qué compraste');
+    expect(r.texto).toContain('¿Qué quieres hacer hoy?');
+    expect(datosBotones(r)).toEqual([
+      'menu:compra',
+      'menu:producto',
+      'menu:ayuda',
+    ]);
     expect(llm.llamadas).toHaveLength(0);
   });
 
@@ -637,9 +666,6 @@ describe('Núcleo del bot de compras (e2e)', () => {
     );
     llm.llamadas.length = 0;
     const r = await msg('3 cajas de aceite de oliva a 20 c/u');
-    expect(JSON.stringify(llm.llamadas[0])).toContain(
-      `en caja -> ${aceiteUnidad} (caja = 24)`,
-    );
     expect(r.texto).not.toContain('¿Cuántas');
     expect(r.texto).toContain('2 Caja (24 Unidad c/u)');
     expect(r.texto).toContain('48 unidades a $0.8333');

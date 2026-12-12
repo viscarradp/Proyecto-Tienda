@@ -3,6 +3,7 @@ import {
   huellaBorrador,
   LineaBorrador,
   OrigenPago,
+  presentacionesVentaDe,
 } from './borrador';
 import { Catalogo, PresentacionCat } from './catalogo';
 import { convertirLineaCompra, LineaCompraConvertida } from './conversion';
@@ -21,6 +22,11 @@ const ETIQUETA_PAGO: Record<OrigenPago, string> = {
 export const BOTON_CANCELAR: BotonBot = {
   texto: 'Cancelar',
   datos: 'cancelar',
+};
+
+export const BOTON_QUITAR_CODIGO: BotonBot = {
+  texto: 'Quitar el código',
+  datos: 'quitarcodigo',
 };
 
 export function dinero(n: number): string {
@@ -104,6 +110,8 @@ export interface Evaluacion {
   total: number;
   faltantes: string[];
   avisos: string[];
+  /** Conflictos reales (código de barras repetido): impiden guardar. */
+  conflictos: string[];
   completo: boolean;
 }
 
@@ -152,6 +160,7 @@ export function evaluarBorrador(b: Borrador, cat: Catalogo): Evaluacion {
   const lineas: string[] = [];
   const faltantes: string[] = [];
   const avisos: string[] = [];
+  const conflictos: string[] = [];
   let total = 0;
   let totalesCompletos = true;
   let n = 0;
@@ -217,18 +226,27 @@ export function evaluarBorrador(b: Borrador, cat: Catalogo): Evaluacion {
     );
   }
 
+  const codigosVistos = new Set<string>();
   for (const p of b.productos_nuevos) {
     n++;
+    const venta = presentacionesVentaDe(p);
+    const unidadVenta =
+      venta.find((v) => v.factor === 1)?.descripcion ?? 'Unidad';
     const factorTxt =
       p.factor === null
         ? ' (¿cuántas trae?)'
         : p.factor !== 1
-          ? ` (${cantidadTexto(p.factor)} ${p.unidad_venta ?? 'Unidad'} c/u)`
+          ? ` (${cantidadTexto(p.factor)} ${unidadVenta} c/u)`
           : '';
+    const categoria =
+      p.categoria_id != null ? cat.nombreCategoria(p.categoria_id) : null;
+    const destino = categoria
+      ? `se crea en «${categoria}»`
+      : 'se crea «por revisar»';
     const cabeza = `${n}. NUEVO: ${cantidadTexto(p.cantidad)} ${p.descripcion_presentacion}${factorTxt} de ${p.nombre}`;
     if (p.factor === null) {
       faltantes.push(
-        preguntaUnidades(p.descripcion_presentacion, p.unidad_venta, p.nombre),
+        preguntaUnidades(p.descripcion_presentacion, unidadVenta, p.nombre),
       );
       lineas.push(`${cabeza} — falta saber cuántas trae`);
       totalesCompletos = false;
@@ -242,15 +260,65 @@ export function evaluarBorrador(b: Borrador, cat: Catalogo): Evaluacion {
     } else if (conv && p.total_linea !== null) {
       total += conv.totalGuardado;
       lineas.push(
-        `${cabeza} por ${dinero(p.total_linea)} → ${cantidadTexto(conv.cantidadBase)} unidades a $${conv.costoUnitario.toFixed(4)} (se crea «por revisar»)`,
+        `${cabeza} por ${dinero(p.total_linea)} → ${cantidadTexto(conv.cantidadBase)} unidades a $${conv.costoUnitario.toFixed(4)} (${destino})`,
       );
     } else {
       lineas.push(`${cabeza} — falta el precio`);
       faltantes.push(`¿Cuánto pagaste por ${p.nombre}?`);
       totalesCompletos = false;
     }
-    if (p.precio_venta === null) {
-      faltantes.push(`¿A cuánto vendes cada unidad de ${p.nombre}?`);
+    // Cómo se va a vender: precio y ganancia por presentación (los números los pone el código).
+    for (const v of venta) {
+      if (v.precio_venta === null) {
+        faltantes.push(
+          venta.length === 1
+            ? `¿A cuánto vendes cada unidad de ${p.nombre}?`
+            : `¿A cuánto vendes «${v.descripcion}» de ${p.nombre}?`,
+        );
+        lineas.push(`   Se vende: ${v.descripcion} — falta el precio`);
+        continue;
+      }
+      let ganancia = '';
+      if (conv) {
+        const g =
+          Math.round((v.precio_venta - conv.costoUnitario * v.factor) * 100) /
+          100;
+        ganancia =
+          g >= 0
+            ? ` (ganancia ${dinero(g)} por ${v.descripcion.toLowerCase()})`
+            : ` (pierdes ${dinero(-g)} por ${v.descripcion.toLowerCase()})`;
+        if (g < 0) {
+          avisos.push(
+            `Ojo: «${v.descripcion}» de ${p.nombre} se vende por debajo de lo que te costó.`,
+          );
+        }
+      }
+      const codigo = v.codigo_barras ? ` · código ${v.codigo_barras}` : '';
+      lineas.push(
+        `   Se vende: ${v.descripcion} a ${dinero(v.precio_venta)}${ganancia}${codigo}`,
+      );
+    }
+    if (venta.length === 1 && p.factor !== null) {
+      avisos.push(
+        'Si quieres vender también por otra presentación (por ejemplo, paquete de 3), dímelo.',
+      );
+    }
+    for (const v of venta) {
+      if (v.codigo_barras === null) continue;
+      const dueno = cat.porCodigo(v.codigo_barras);
+      if (dueno) {
+        conflictos.push(`Ese código de barras ya es de «${dueno.producto}»`);
+      } else if (codigosVistos.has(v.codigo_barras)) {
+        conflictos.push('El mismo código de barras está en dos presentaciones');
+      }
+      codigosVistos.add(v.codigo_barras);
+    }
+    const iguales = cat.porNombre(p.nombre);
+    if (iguales.length > 0) {
+      const ref = iguales.find((x) => x.factor === 1) ?? iguales[0];
+      avisos.push(
+        `Ya tienes «${ref.producto}» a ${dinero(ref.precio)}; si es otro, guárdalo igual.`,
+      );
     }
   }
 
@@ -259,8 +327,14 @@ export function evaluarBorrador(b: Borrador, cat: Catalogo): Evaluacion {
       '¿Qué compraste? Dime los productos, cuántos y cuánto pagaste.',
     );
   }
-  if (!b.proveedor) faltantes.push('¿A quién le compraste (proveedor)?');
-  if (!b.origen_pago) faltantes.push('¿De dónde salió el dinero?');
+  if (!b.proveedor) {
+    faltantes.push('¿A quién le compraste (proveedor)?');
+  }
+  if (!b.origen_pago) {
+    faltantes.push(
+      '¿De dónde salió el dinero? (Gaveta, Bóveda, quedó fiado o capital de la dueña)',
+    );
+  }
 
   if (
     totalesCompletos &&
@@ -277,7 +351,8 @@ export function evaluarBorrador(b: Borrador, cat: Catalogo): Evaluacion {
     total: Math.round(total * 100) / 100,
     faltantes,
     avisos,
-    completo: faltantes.length === 0,
+    conflictos,
+    completo: faltantes.length === 0 && conflictos.length === 0,
   };
 }
 
@@ -286,20 +361,31 @@ export function recortar(texto: string): string {
   return texto.slice(0, MAX_CARACTERES - 20).trimEnd() + '\n… (recortado)';
 }
 
-/** Resumen del borrador con sus preguntas y los botones que corresponden. */
+/** Resumen del borrador con lo que falta y los botones que corresponden. */
 export function respuestaBorrador(b: Borrador, cat: Catalogo): RespuestaBot {
   const ev = evaluarBorrador(b, cat);
-  const partes: string[] = ['Esto entendí:', '', ...ev.lineas, ''];
-  partes.push(
-    `Total ${dinero(ev.total)} · Proveedor: ${b.proveedor ?? '(falta)'} · Pago: ${
+  const vacio = b.lineas.length + b.productos_nuevos.length === 0;
+  const partes: string[] = [];
+  if (vacio && !b.proveedor && !b.origen_pago) {
+    partes.push('Todavía no tengo nada de la compra.');
+  } else {
+    partes.push('Esto entendí:', '');
+    if (ev.lineas.length > 0) partes.push(...ev.lineas, '');
+    const proveedorPago = `Proveedor: ${b.proveedor ?? '(falta)'} · Pago: ${
       b.origen_pago ? ETIQUETA_PAGO[b.origen_pago] : '(falta)'
-    }`,
-  );
+    }`;
+    partes.push(
+      vacio ? proveedorPago : `Total ${dinero(ev.total)} · ${proveedorPago}`,
+    );
+  }
   for (const a of ev.avisos) partes.push('', a);
 
-  const preguntas = [...ev.faltantes, ...b.preguntas];
+  for (const c of ev.conflictos) {
+    partes.push('', `${c}. Dime otro código o toca «Quitar el código».`);
+  }
+  const preguntas = ev.faltantes;
   if (preguntas.length > 0) {
-    partes.push('', 'Me falta saber:', ...preguntas.map((q) => `- ${q}`));
+    partes.push('', 'Me falta:', ...preguntas.map((q) => `- ${q}`));
     partes.push('', 'Escríbeme la respuesta o corrige lo que esté mal.');
   } else {
     partes.push('', '¿Lo guardo? Si algo está mal, escríbeme qué cambiar.');
@@ -325,6 +411,8 @@ export function respuestaBorrador(b: Borrador, cat: Catalogo): RespuestaBot {
       ],
       [BOTON_CANCELAR],
     ];
+  } else if (ev.conflictos.length > 0) {
+    botones = [[BOTON_QUITAR_CODIGO, BOTON_CANCELAR]];
   } else {
     botones = [[BOTON_CANCELAR]];
   }

@@ -1,8 +1,13 @@
 import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AjustesInventarioService } from '../../ajustes_inventario/ajustes_inventario.service';
+import { CategoriasService } from '../../categorias/categorias.service';
 import { ComprasService } from '../../compras/compras.service';
+import { CuentasPorPagarService } from '../../cuentas_por_pagar/cuentas_por_pagar.service';
+import { MovimientosFinancierosService } from '../../movimientos_financieros/movimientos_financieros.service';
+import { PresentacionesService } from '../../presentaciones/presentaciones.service';
 import { ProductosService } from '../../productos/productos.service';
+import { ReportesService } from '../../reportes/reportes.service';
 import { CreateCompraDto } from '../../compras/dto/create-compra.dto';
 import {
   AliasService,
@@ -16,13 +21,40 @@ import {
   LineaBorrador,
   ORIGENES_PAGO,
   OrigenPago,
-  validarSalidaModelo,
+  presentacionesVentaDe,
 } from './borrador';
+import { AltaProductoBot, ResultadoAlta } from './alta-producto';
+import { BorradorProducto, huellaProducto } from './borrador-producto';
+import { ejecutarAgente, ErrorAgente, ResultadoAgente } from './agente';
 import { Catalogo, cargarCatalogo } from './catalogo';
-import { AccionBot, BotNucleo, EntradaBot, RespuestaBot } from './contrato';
+import {
+  aJson,
+  conTurnos,
+  deJson,
+  Memoria,
+  memoriaVacia,
+  Propuesta,
+  propuestaVacia,
+  quitarCodigosEnConflicto,
+  TEXTO_FOTO,
+} from './conversacion';
+import type { ContextoHerramientas } from './herramientas';
+import {
+  BOTON_MENU,
+  EnCurso,
+  esPedidoDeMenu,
+  INTENCION_DE_MENU,
+  respuestaMenu,
+} from './menu';
+import {
+  AccionBot,
+  BotNucleo,
+  EntradaBot,
+  ImagenBot,
+  RespuestaBot,
+} from './contrato';
 import { CLIENTE_LLM, ErrorLlm } from './llm/cliente-llm';
-import type { ClienteLlm, MensajeLlm, ParteLlm } from './llm/cliente-llm';
-import { PROMPT_SISTEMA, TEXTO_SOLO_FOTO } from './prompt';
+import type { ClienteLlm } from './llm/cliente-llm';
 import {
   BOTON_CANCELAR,
   convertirLotes,
@@ -32,6 +64,24 @@ import {
   recortar,
   respuestaBorrador,
 } from './resumen';
+import {
+  evaluarProducto,
+  respuestaProducto,
+  BOTON_QUITAR_CODIGO,
+} from './resumen-producto';
+import { validarDatosProducto } from './borrador-producto';
+import {
+  cargarDatosOperacion,
+  EjecutorOperacionesBot,
+  esPropuestaOperacion,
+  evaluarOperacion,
+  huellaOperacion,
+  ORIGENES_FONDO_SIMPLE,
+  OrigenFondoSimple,
+  PropuestaOperacion,
+  respuestaOperacion,
+  ResultadoEjecucion,
+} from './operaciones';
 
 const HORAS_VIDA_BORRADOR = 24;
 const MINUTOS_PARA_DESHACER = 10;
@@ -43,8 +93,12 @@ const motivoDeshacer = (chatId: string) =>
 const MSG_NO_PUDE = 'No pude leer eso ahora, intenta de nuevo en un momento.';
 const MSG_COMPRA_CAMBIO =
   'Esa compra cambió después de ese mensaje. Esto es lo que tengo ahora:';
-const MSG_AYUDA =
-  'Cuéntame qué compraste, por ejemplo: "Compré 2 cajas de coca de lata a 20 cada una y 10 libras de frijol en 8 dólares, a La Fuente, lo pagué de la gaveta". También puedes mandarme la foto de la factura. Con /cancelar descarto lo que llevamos.';
+const MSG_PRODUCTO_CAMBIO =
+  'Ese producto cambió después de ese mensaje. Esto es lo que tengo ahora:';
+const MSG_OPERACION_CAMBIO =
+  'Esa operación cambió después de ese mensaje. Esto es lo que tengo ahora:';
+const MSG_DESCARTADO = 'Listo, descarté lo que llevábamos.';
+const MSG_SIN_TEXTO = 'No te entendí bien. ¿Qué quieres hacer?';
 
 const ORIGEN_A_COMPRA: Record<
   OrigenPago,
@@ -57,20 +111,27 @@ const ORIGEN_A_COMPRA: Record<
 };
 
 interface Conversacion {
-  borrador: Borrador;
+  memoria: Memoria;
   estado: string;
 }
 
+const enCursoDe = (p: Propuesta | null): EnCurso | null =>
+  propuestaVacia(p) ? null : p!.tipo;
+
 /**
- * Núcleo del bot de compras: flujo controlado por código. El modelo solo
- * interpreta (devuelve un borrador); el código valida, guarda el estado y,
- * solo cuando la dueña confirma, llama a los servicios existentes.
+ * Núcleo del bot: un AGENTE con herramientas. El modelo conversa, consulta la
+ * base con herramientas de lectura y PROPONE (compra o producto); el código
+ * valida cada propuesta y arma el resumen con los números. Solo cuando la dueña
+ * toca "Sí, guardar" el código llama a los servicios existentes: el modelo no
+ * tiene ninguna herramienta de escritura.
  */
 @Injectable()
 export class BotNucleoService implements BotNucleo {
   private readonly logger = new Logger(BotNucleoService.name);
   /** Una cola por chat: dos mensajes seguidos no se pisan el borrador. */
   private readonly colas = new Map<string, Promise<unknown>>();
+  private readonly altaProducto: AltaProductoBot;
+  private readonly ejecutorOps: EjecutorOperacionesBot;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -78,7 +139,24 @@ export class BotNucleoService implements BotNucleo {
     private readonly productos: ProductosService,
     private readonly alias: AliasService,
     @Inject(CLIENTE_LLM) private readonly llm: ClienteLlm,
-  ) {}
+    private readonly categorias: CategoriasService,
+    private readonly presentaciones: PresentacionesService,
+    private readonly movimientos: MovimientosFinancierosService,
+    private readonly cuentas: CuentasPorPagarService,
+    private readonly ajustes: AjustesInventarioService,
+    private readonly reportes: ReportesService,
+  ) {
+    this.altaProducto = new AltaProductoBot(prisma, productos);
+    this.ejecutorOps = new EjecutorOperacionesBot(
+      prisma,
+      categorias,
+      productos,
+      presentaciones,
+      movimientos,
+      cuentas,
+      ajustes,
+    );
+  }
 
   recibirMensaje(e: EntradaBot): Promise<RespuestaBot> {
     return this.enCola(e.chatId, () => this.procesarMensaje(e));
@@ -133,7 +211,11 @@ export class BotNucleoService implements BotNucleo {
     const vieja =
       Date.now() - fila.actualizado_en.getTime() >
       HORAS_VIDA_BORRADOR * 3600_000;
-    if (vieja || fila.usuario_id !== usuarioId) {
+    const memoria =
+      vieja || fila.usuario_id !== usuarioId ? null : deJson(fila.borrador);
+    // Vieja, de otra persona, o una fila de antes sin nada que conservar:
+    // es una conversación nueva.
+    if (!memoria) {
       await this.prisma.bot_conversaciones.deleteMany({
         where: { chat_id: chatId },
       });
@@ -151,16 +233,16 @@ export class BotNucleoService implements BotNucleo {
         data: { estado },
       });
     }
-    return { borrador: fila.borrador as unknown as Borrador, estado };
+    return { memoria, estado };
   }
 
-  private async guardarConversacion(
+  private async persistir(
     chatId: string,
     usuarioId: number,
-    borrador: Borrador,
+    memoria: Memoria,
     estado = 'BORRADOR',
   ): Promise<void> {
-    const json = borrador as unknown as Prisma.InputJsonValue;
+    const json = aJson(memoria);
     await this.prisma.bot_conversaciones.upsert({
       where: { chat_id: chatId },
       create: {
@@ -179,6 +261,16 @@ export class BotNucleoService implements BotNucleo {
     });
   }
 
+  private async resumenDe(
+    p: Propuesta,
+    catalogo: Catalogo,
+  ): Promise<RespuestaBot> {
+    if (p.tipo === 'compra') return respuestaBorrador(p.borrador, catalogo);
+    if (p.tipo === 'producto') return respuestaProducto(p.borrador, catalogo);
+    const datos = await cargarDatosOperacion(this.prisma, p);
+    return respuestaOperacion(p, catalogo, datos);
+  }
+
   // ── Mensajes ──────────────────────────────────────────────────────────────
 
   private async procesarMensaje(e: EntradaBot): Promise<RespuestaBot> {
@@ -188,19 +280,19 @@ export class BotNucleoService implements BotNucleo {
     const texto = (e.texto ?? '').trim();
     const norm = normalizarTexto(texto);
 
+    // Sin IA: cancelar y menú.
     if (norm === 'cancelar' || norm.startsWith('/cancelar')) {
       await this.descartar(e.chatId);
-      return {
-        texto: 'Listo, descarté la compra. Cuando quieras, cuéntame otra.',
-      };
+      return respuestaMenu(
+        null,
+        `${MSG_DESCARTADO} Cuando quieras, cuéntame otra compra o un producto.`,
+      );
     }
-    if (
-      !e.imagen &&
-      (texto === '' || norm.startsWith('/start') || norm.startsWith('/ayuda'))
-    ) {
-      return { texto: MSG_AYUDA };
-    }
-    if (e.imagen && e.imagen.base64.length > MAX_BASE64) {
+    const imagenes: ImagenBot[] = [
+      ...(e.imagen ? [e.imagen] : []),
+      ...(e.imagenes ?? []),
+    ];
+    if (imagenes.some((img) => img.base64.length > MAX_BASE64)) {
       return {
         texto:
           'La foto es muy pesada. Mándala más chica o escríbeme lo que compraste.',
@@ -209,97 +301,86 @@ export class BotNucleoService implements BotNucleo {
 
     const conv = await this.cargarConversacion(e.chatId, e.usuarioId);
     if (conv?.estado === 'GUARDANDO') {
-      return { texto: 'Estoy guardando la compra, espera un momento.' };
+      return { texto: 'Estoy guardando lo anterior, espera un momento.' };
     }
-    const previo = conv?.borrador ?? null;
-    const catalogo = await cargarCatalogo(this.prisma);
+    if (imagenes.length === 0 && esPedidoDeMenu(texto)) {
+      return respuestaMenu(enCursoDe(conv?.memoria.propuesta ?? null));
+    }
+    return this.conAgente(e.chatId, e.usuarioId, texto, imagenes, conv);
+  }
 
-    let nuevo: Borrador | null;
+  /** Pasa el mensaje al agente y arma la respuesta: texto del modelo + resumen del código. */
+  private async conAgente(
+    chatId: string,
+    usuarioId: number,
+    texto: string,
+    imagenes: ImagenBot[],
+    conv: Conversacion | null,
+  ): Promise<RespuestaBot> {
+    const catalogo = await cargarCatalogo(this.prisma);
+    const memoria = conv?.memoria ?? memoriaVacia();
+    const ctx: ContextoHerramientas = {
+      prisma: this.prisma,
+      catalogo,
+      propuesta: memoria.propuesta,
+      tocada: false,
+      mostrarMenu: false,
+      aplicarAlias: (nuevo, previo) =>
+        this.aplicarAlias(nuevo, previo, catalogo),
+      reportes: this.reportes,
+    };
+
+    let r: ResultadoAgente;
     try {
-      nuevo = await this.interpretar(e, texto, previo, catalogo);
+      r = await ejecutarAgente(
+        this.llm,
+        ctx,
+        { texto, imagenes, memoria },
+        this.logger,
+      );
     } catch (err) {
-      if (err instanceof ErrorLlm) {
-        this.logger.warn(`La IA falló: ${err.message}`);
+      // Si la IA falla o se pasa del límite no se toca el estado: todo sigue como estaba.
+      if (err instanceof ErrorLlm || err instanceof ErrorAgente) {
+        this.logger.warn(`El agente no pudo responder: ${err.message}`);
         return { texto: MSG_NO_PUDE };
       }
       throw err;
     }
-    if (!nuevo) return { texto: MSG_NO_PUDE };
 
-    nuevo = await this.aplicarAlias(nuevo, previo, catalogo);
-    const unido = unirBorradores(previo, nuevo);
-    await this.guardarConversacion(e.chatId, e.usuarioId, unido);
-    return respuestaBorrador(unido, catalogo);
-  }
+    const propuesta = propuestaVacia(r.propuesta) ? null : r.propuesta;
+    let respuesta: RespuestaBot;
+    if (r.tocada && propuesta) {
+      // Los números los muestra el código, nunca el modelo.
+      const resumen = await this.resumenDe(propuesta, catalogo);
+      respuesta = {
+        texto: recortar(
+          r.texto ? `${r.texto}\n\n${resumen.texto}` : resumen.texto,
+        ),
+        botones: resumen.botones,
+      };
+    } else if (r.mostrarMenu) {
+      const menu = respuestaMenu(enCursoDe(propuesta));
+      respuesta = {
+        texto: recortar(r.texto || menu.texto),
+        botones: menu.botones,
+      };
+    } else {
+      respuesta = { texto: recortar(r.texto || MSG_SIN_TEXTO) };
+    }
 
-  /** Pide el borrador al modelo; si la forma no es válida, reintenta una vez. */
-  private async interpretar(
-    e: EntradaBot,
-    texto: string,
-    previo: Borrador | null,
-    catalogo: Catalogo,
-  ): Promise<Borrador | null> {
-    const memoria = (await this.alias.masUsados(200)).filter((a) =>
-      catalogo.tienePresentacion(a.presentacion_id),
+    const prefijoFoto =
+      imagenes.length > 1
+        ? `[${imagenes.length} fotos]`
+        : imagenes.length === 1
+          ? TEXTO_FOTO
+          : '';
+    const dijoLa = prefijoFoto ? `${prefijoFoto} ${texto}`.trim() : texto;
+    await this.persistir(
+      chatId,
+      usuarioId,
+      conTurnos(memoria, dijoLa, r.texto || respuesta.texto, propuesta),
     );
-    const bloque = [
-      'CATALOGO (producto: [id "presentación" xfactor $precio cb:código]):',
-      catalogo.paraPrompt(),
-      '',
-      'MEMORIA DE EQUIVALENCIAS (como lo escribe ella [en paquete] -> id de presentación [(paquete = cuántas trae)]):',
-      memoria.length === 0
-        ? '(vacía)'
-        : memoria
-            .map(
-              (a) =>
-                `"${a.texto_normalizado}"${a.proveedor ? ` (proveedor ${a.proveedor})` : ''}${a.paquete ? ` en ${a.paquete}` : ''} -> ${a.presentacion_id}${
-                  a.paquete && a.unidades_paquete !== null
-                    ? ` (${a.paquete} = ${a.unidades_paquete})`
-                    : ''
-                }`,
-            )
-            .join('\n'),
-      '',
-      'BORRADOR ACTUAL:',
-      previo ? JSON.stringify(previo) : '(ninguno)',
-      '',
-      '<<<MENSAJE>>>',
-      (texto || TEXTO_SOLO_FOTO).replaceAll('<<<', '').replaceAll('>>>', ''),
-      '<<<FIN>>>',
-    ].join('\n');
-
-    const partes: ParteLlm[] = [{ type: 'text', text: bloque }];
-    if (e.imagen) {
-      partes.push({
-        type: 'image_url',
-        image_url: { url: `data:${e.imagen.mime};base64,${e.imagen.base64}` },
-      });
-    }
-    let mensajes: MensajeLlm[] = [
-      { role: 'system', content: PROMPT_SISTEMA },
-      { role: 'user', content: partes },
-    ];
-
-    for (let intento = 0; intento < 2; intento++) {
-      const crudo = await this.llm.interpretar(mensajes, {
-        vision: !!e.imagen,
-      });
-      const v = validarSalidaModelo(crudo, catalogo);
-      if (v.ok) {
-        for (const adv of v.advertencias) this.logger.warn(adv);
-        return v.borrador;
-      }
-      this.logger.warn(`Respuesta de la IA no válida: ${v.error}`);
-      mensajes = [
-        ...mensajes,
-        { role: 'assistant', content: crudo.slice(0, 4000) },
-        {
-          role: 'user',
-          content: `Tu respuesta no es válida: ${v.error}. Devuelve SOLO el JSON corregido, con la forma exacta indicada.`,
-        },
-      ];
-    }
-    return null;
+    return respuesta;
   }
 
   /**
@@ -390,50 +471,305 @@ export class BotNucleoService implements BotNucleo {
     const [accion, param] = a.datos.split(':');
 
     if (accion === 'deshacer') return this.deshacer(a, Number(param));
+    if (accion === 'deshacerp') {
+      return this.altaProducto.deshacer(Number(param));
+    }
+    if (accion === 'deshacerc') {
+      return this.ejecutorOps.deshacerCategoria(Number(param));
+    }
+    if (accion === 'deshacerm') {
+      return this.ejecutorOps.deshacerMovimiento(
+        Number(param),
+        motivoDeshacer(a.chatId),
+        a.usuarioId,
+      );
+    }
+    if (accion === 'deshacera') {
+      return this.ejecutorOps.deshacerAjuste(
+        Number(param),
+        motivoDeshacer(a.chatId),
+        a.usuarioId,
+      );
+    }
     if (accion === 'cancelar') {
       await this.descartar(a.chatId);
-      return { texto: 'Listo, descarté la compra.' };
+      return respuestaMenu(null, `${MSG_DESCARTADO} ¿Qué quieres hacer?`);
     }
-    if (accion !== 'pago' && accion !== 'guardar') {
-      return { texto: 'No entendí ese botón. Escríbeme lo que compraste.' };
+    if (accion === 'menu') return this.accionMenu(a, param);
+    if (
+      accion !== 'pago' &&
+      accion !== 'guardar' &&
+      accion !== 'guardarp' &&
+      accion !== 'guardarop' &&
+      accion !== 'origenop' &&
+      accion !== 'quitarcodigo'
+    ) {
+      return {
+        texto: 'No entendí ese botón. Toca Menú para ver qué puedo hacer.',
+        botones: [[BOTON_MENU]],
+      };
     }
 
     const conv = await this.cargarConversacion(a.chatId, a.usuarioId);
-    if (!conv) {
+    const propuesta = conv?.memoria.propuesta ?? null;
+    const esProducto = accion === 'guardarp';
+    const esOperacion = accion === 'guardarop' || accion === 'origenop';
+    const coincideTipo =
+      !!propuesta &&
+      (accion === 'quitarcodigo'
+        ? propuesta.tipo === 'compra' || propuesta.tipo === 'producto'
+        : esOperacion
+          ? esPropuestaOperacion(propuesta)
+          : esProducto
+            ? propuesta.tipo === 'producto'
+            : propuesta.tipo === 'compra');
+    if (!conv || propuestaVacia(propuesta) || !coincideTipo) {
       return {
-        texto: 'No tengo ninguna compra pendiente. Cuéntame qué compraste.',
+        texto: esProducto
+          ? 'No tengo ningún producto pendiente. Dime qué producto quieres agregar.'
+          : esOperacion
+            ? 'No tengo ninguna operación pendiente. Dime qué quieres hacer.'
+            : 'No tengo ninguna compra pendiente. Cuéntame qué compraste.',
+        botones: [[BOTON_MENU]],
       };
     }
     if (conv.estado === 'GUARDANDO') {
-      return { texto: 'Ya la estoy guardando, espera un momento.' };
+      return { texto: 'Ya lo estoy guardando, espera un momento.' };
     }
     const catalogo = await cargarCatalogo(this.prisma);
+    const guardarPropuesta = async (p: Propuesta) => {
+      await this.persistir(a.chatId, a.usuarioId, {
+        ...conv.memoria,
+        propuesta: p,
+      });
+      return this.resumenDe(p, catalogo);
+    };
 
+    if (accion === 'quitarcodigo') {
+      return guardarPropuesta(quitarCodigosEnConflicto(propuesta, catalogo));
+    }
+
+    if (esPropuestaOperacion(propuesta)) {
+      if (accion === 'origenop') {
+        if (!ORIGENES_FONDO_SIMPLE.includes(param as OrigenFondoSimple)) {
+          return { texto: 'No entendí ese botón. Escríbeme cómo pagaste.' };
+        }
+        const origen = param as OrigenFondoSimple;
+        if (propuesta.tipo === 'gasto') {
+          return guardarPropuesta({
+            tipo: 'gasto',
+            borrador: { ...propuesta.borrador, origen_fondos: origen },
+          });
+        }
+        if (propuesta.tipo === 'abono') {
+          return guardarPropuesta({
+            tipo: 'abono',
+            borrador: { ...propuesta.borrador, origen },
+          });
+        }
+        return this.resumenDe(propuesta, catalogo);
+      }
+      if (param !== huellaOperacion(propuesta)) {
+        const actual = await this.resumenDe(propuesta, catalogo);
+        return {
+          ...actual,
+          texto: recortar(`${MSG_OPERACION_CAMBIO}\n\n${actual.texto}`),
+        };
+      }
+      return this.guardarOperacion(a, conv.memoria, propuesta, catalogo);
+    }
+
+    if (propuesta.tipo === 'producto') {
+      // Igual que en las compras: un botón de un resumen viejo no guarda.
+      if (param !== huellaProducto(propuesta.borrador)) {
+        const actual = respuestaProducto(propuesta.borrador, catalogo);
+        return {
+          ...actual,
+          texto: recortar(`${MSG_PRODUCTO_CAMBIO}\n\n${actual.texto}`),
+        };
+      }
+      return this.guardarProducto(a, propuesta.borrador, catalogo);
+    }
+
+    const compra = propuesta.borrador;
     if (accion === 'pago') {
       if (!ORIGENES_PAGO.includes(param as OrigenPago)) {
         return { texto: 'No entendí ese botón. Escríbeme cómo pagaste.' };
       }
-      const borrador: Borrador = {
-        ...conv.borrador,
-        origen_pago: param as OrigenPago,
-      };
-      await this.guardarConversacion(a.chatId, a.usuarioId, borrador);
-      return respuestaBorrador(borrador, catalogo);
+      return guardarPropuesta({
+        tipo: 'compra',
+        borrador: { ...compra, origen_pago: param as OrigenPago },
+      });
     }
     // El botón trae la huella del borrador que ella miraba: si el borrador
     // cambió (o el botón es de antes de la huella), no se guarda.
-    if (param !== huellaBorrador(conv.borrador)) {
-      const actual = respuestaBorrador(conv.borrador, catalogo);
+    if (param !== huellaBorrador(compra)) {
+      const actual = respuestaBorrador(compra, catalogo);
       return {
         ...actual,
         texto: recortar(`${MSG_COMPRA_CAMBIO}\n\n${actual.texto}`),
       };
     }
-    return this.guardar(a, conv.borrador, catalogo);
+    return this.guardar(a, conv.memoria, compra, catalogo);
+  }
+
+  private async guardarOperacion(
+    a: AccionBot,
+    memoria: Memoria,
+    propuesta: PropuestaOperacion,
+    catalogo: Catalogo,
+  ): Promise<RespuestaBot> {
+    const datos = await cargarDatosOperacion(this.prisma, propuesta);
+    if (!evaluarOperacion(propuesta, catalogo, datos).completo) {
+      return respuestaOperacion(propuesta, catalogo, datos);
+    }
+    const reclamado = await this.prisma.bot_conversaciones.updateMany({
+      where: { chat_id: a.chatId, estado: 'BORRADOR' },
+      data: { estado: 'GUARDANDO' },
+    });
+    if (reclamado.count === 0) {
+      return { texto: 'Ya lo estoy guardando, espera un momento.' };
+    }
+    const liberar = () =>
+      this.prisma.bot_conversaciones.updateMany({
+        where: { chat_id: a.chatId },
+        data: { estado: 'BORRADOR' },
+      });
+
+    let r: ResultadoEjecucion;
+    try {
+      r = await this.ejecutorOps.ejecutar(propuesta, a.usuarioId);
+    } catch (err) {
+      await liberar();
+      throw err;
+    }
+    if (!r.ok) {
+      if (r.quitarOrigen) {
+        const restaurada: PropuestaOperacion =
+          propuesta.tipo === 'gasto'
+            ? {
+                tipo: 'gasto',
+                borrador: { ...propuesta.borrador, origen_fondos: null },
+              }
+            : propuesta.tipo === 'abono'
+              ? {
+                  tipo: 'abono',
+                  borrador: { ...propuesta.borrador, origen: null },
+                }
+              : propuesta;
+        await this.persistir(a.chatId, a.usuarioId, {
+          ...memoria,
+          propuesta: restaurada,
+        });
+        const actual = await this.resumenDe(restaurada, catalogo);
+        return {
+          ...actual,
+          texto: recortar(`${r.mensaje}\n\n${actual.texto}`),
+        };
+      }
+      await liberar();
+      return {
+        texto: recortar(
+          `No pude guardar: ${r.mensaje}\nTu borrador sigue aquí; corrígelo o toca Cancelar.`,
+        ),
+        botones: [[BOTON_CANCELAR]],
+      };
+    }
+    try {
+      await this.descartar(a.chatId);
+    } catch (e) {
+      this.logger.warn(
+        `No se pudo limpiar el borrador: ${e instanceof Error ? e.message : 'error'}`,
+      );
+    }
+    return r.respuesta;
+  }
+
+  /** Botones del menú: inicio, seguir, o una intención que se le pasa al agente. */
+  private async accionMenu(a: AccionBot, param: string): Promise<RespuestaBot> {
+    const conv = await this.cargarConversacion(a.chatId, a.usuarioId);
+    if (conv?.estado === 'GUARDANDO') {
+      return { texto: 'Estoy guardando lo anterior, espera un momento.' };
+    }
+    const propuesta = conv?.memoria.propuesta ?? null;
+    const enCurso = enCursoDe(propuesta);
+    if (param === 'inicio') return respuestaMenu(enCurso);
+    if (param === 'seguir') {
+      if (!propuesta || !enCurso) return respuestaMenu(null);
+      return this.resumenDe(propuesta, await cargarCatalogo(this.prisma));
+    }
+    const intencion = INTENCION_DE_MENU[param];
+    if (!intencion) return respuestaMenu(enCurso);
+    return this.conAgente(a.chatId, a.usuarioId, intencion, [], conv);
+  }
+
+  private async guardarProducto(
+    a: AccionBot,
+    borrador: BorradorProducto,
+    catalogo: Catalogo,
+  ): Promise<RespuestaBot> {
+    // Lo mismo que validaría el DTO, antes de tocar la base.
+    const invalido = validarDatosProducto(borrador);
+    if (invalido || !evaluarProducto(borrador, catalogo).completo) {
+      const actual = respuestaProducto(borrador, catalogo);
+      return {
+        ...actual,
+        texto: recortar(
+          invalido ? `${invalido}\n\n${actual.texto}` : actual.texto,
+        ),
+      };
+    }
+
+    // Se reclama el borrador: un segundo toque del botón no guarda dos veces.
+    const reclamado = await this.prisma.bot_conversaciones.updateMany({
+      where: { chat_id: a.chatId, estado: 'BORRADOR' },
+      data: { estado: 'GUARDANDO' },
+    });
+    if (reclamado.count === 0) {
+      return { texto: 'Ya lo estoy guardando, espera un momento.' };
+    }
+    const liberar = () =>
+      this.prisma.bot_conversaciones.updateMany({
+        where: { chat_id: a.chatId },
+        data: { estado: 'BORRADOR' },
+      });
+
+    let r: ResultadoAlta;
+    try {
+      r = await this.altaProducto.crear(borrador, catalogo);
+    } catch (err) {
+      await liberar();
+      throw err;
+    }
+    if (!r.ok) {
+      await liberar();
+      if (r.codigoRepetido) {
+        return {
+          texto: recortar(`${r.mensaje}. Dime otro código o quítalo.`),
+          botones: [[BOTON_QUITAR_CODIGO, BOTON_CANCELAR]],
+        };
+      }
+      return {
+        texto: recortar(
+          `No pude guardar el producto: ${r.mensaje}\nTu borrador sigue aquí; corrígelo o toca Cancelar.`,
+        ),
+        botones: [[BOTON_CANCELAR]],
+      };
+    }
+    try {
+      await this.descartar(a.chatId);
+    } catch (e) {
+      // El producto ya quedó guardado: no se reporta como falla.
+      this.logger.warn(
+        `No se pudo limpiar el borrador: ${e instanceof Error ? e.message : 'error'}`,
+      );
+    }
+    return this.altaProducto.textoListo(r);
   }
 
   private async guardar(
     a: AccionBot,
+    memoria: Memoria,
     borrador: Borrador,
     catalogo: Catalogo,
   ): Promise<RespuestaBot> {
@@ -449,14 +785,24 @@ export class BotNucleoService implements BotNucleo {
     if (reclamado.count === 0) {
       return { texto: 'Ya la estoy guardando, espera un momento.' };
     }
+    const guardarBorrador = (b: Borrador, estado?: string) =>
+      this.persistir(
+        a.chatId,
+        a.usuarioId,
+        { ...memoria, propuesta: { tipo: 'compra', borrador: b } },
+        estado,
+      );
 
     let actual = borrador;
+    const creados: string[] = [];
     try {
-      // 1. Productos nuevos (por revisar). Cada uno pasa a ser una línea y el
-      //    borrador se guarda, para no duplicarlos si la compra falla.
+      // 1. Productos nuevos, con todas sus presentaciones de venta. Cada uno
+      //    pasa a ser una línea y el borrador se guarda, para no duplicarlos si
+      //    la compra falla.
       while (actual.productos_nuevos.length > 0) {
         const nuevo = actual.productos_nuevos[0];
-        const creada = await this.crearProductoNuevo(nuevo);
+        const creada = await this.crearProductoNuevo(nuevo, catalogo);
+        creados.push(nuevo.nombre);
         actual = {
           ...actual,
           productos_nuevos: actual.productos_nuevos.slice(1),
@@ -473,12 +819,7 @@ export class BotNucleoService implements BotNucleo {
             },
           ],
         };
-        await this.guardarConversacion(
-          a.chatId,
-          a.usuarioId,
-          actual,
-          'GUARDANDO',
-        );
+        await guardarBorrador(actual, 'GUARDANDO');
       }
 
       // 2. La compra, con la misma regla de la app (FIFO, avisos, autor).
@@ -511,18 +852,23 @@ export class BotNucleoService implements BotNucleo {
       const avisos = (compra as { avisos?: string[] }).avisos ?? [];
       const texto = [
         `Listo: compra #${compra.id} por ${dinero(Number(compra.monto_total))}.`,
+        ...(creados.length > 0
+          ? [`Productos nuevos creados: ${creados.join(', ')}.`]
+          : []),
         ...avisos,
       ].join('\n');
       return {
         texto: recortar(texto),
-        botones: [[{ texto: 'Deshacer', datos: `deshacer:${compra.id}` }]],
+        botones: [
+          [{ texto: 'Deshacer', datos: `deshacer:${compra.id}` }, BOTON_MENU],
+        ],
       };
     } catch (err) {
       const { texto, quitarPago } = this.traducirError(err, actual);
       const restaurado: Borrador = quitarPago
         ? { ...actual, origen_pago: null }
         : actual;
-      await this.guardarConversacion(a.chatId, a.usuarioId, restaurado);
+      await guardarBorrador(restaurado);
       if (quitarPago) {
         const r = respuestaBorrador(
           restaurado,
@@ -535,31 +881,39 @@ export class BotNucleoService implements BotNucleo {
   }
 
   /**
-   * Crea el producto "por revisar" con SOLO su unidad de venta (nunca una
-   * presentación de caja: la caja es cómo se compró, no algo que se venda).
-   * Devuelve la presentación de venta y, si lo comprado venía por paquete, el
-   * paquete de la línea.
+   * Crea el producto nuevo con TODAS sus presentaciones de venta (categoría si
+   * la eligió; si no, "Por revisar"). Devuelve la presentación que representa
+   * la línea de compra y, si lo comprado venía por paquete, el paquete de la línea.
    */
   private async crearProductoNuevo(
     n: Borrador['productos_nuevos'][number],
+    catalogo: Catalogo,
   ): Promise<{ presentacionId: number; paquete: LineaBorrador['paquete'] }> {
-    const factor = n.factor ?? 1;
-    const producto = await this.productos.createRapido({
-      nombre: n.nombre,
-      precio_venta: n.precio_venta ?? 0.01,
-      descripcion:
-        factor === 1
-          ? n.descripcion_presentacion
-          : (n.unidad_venta ?? 'Unidad'),
-    });
-    const presentacionId = producto.presentaciones[0].id;
-    if (factor === 1) return { presentacionId, paquete: null };
+    const categoriaId =
+      n.categoria_id != null && catalogo.tieneCategoria(n.categoria_id)
+        ? n.categoria_id
+        : null;
+    const producto = await this.altaProducto.crearProducto(
+      n.nombre,
+      categoriaId,
+      presentacionesVentaDe(n),
+    );
+    const base =
+      producto.presentaciones.find((p) => Number(p.factor_conversion) === 1) ??
+      producto.presentaciones[0];
+    // Lo comprado equivale a `razon` de la presentación elegida.
+    const razon =
+      Math.round(((n.factor ?? 1) / Number(base.factor_conversion)) * 1000) /
+      1000;
     return {
-      presentacionId,
-      paquete: {
-        descripcion: n.descripcion_presentacion.slice(0, 50),
-        unidades: factor,
-      },
+      presentacionId: base.id,
+      paquete:
+        razon === 1
+          ? null
+          : {
+              descripcion: n.descripcion_presentacion.slice(0, 50),
+              unidades: razon,
+            },
     };
   }
 
@@ -637,24 +991,4 @@ export class BotNucleoService implements BotNucleo {
       throw err;
     }
   }
-}
-
-/** Une la interpretación nueva con el borrador anterior (si lo había). */
-export function unirBorradores(
-  previo: Borrador | null,
-  nuevo: Borrador,
-): Borrador {
-  if (!previo) return nuevo;
-  const trajoProductos =
-    nuevo.lineas.length > 0 || nuevo.productos_nuevos.length > 0;
-  return {
-    proveedor: nuevo.proveedor ?? previo.proveedor,
-    origen_pago: nuevo.origen_pago ?? previo.origen_pago,
-    lineas: trajoProductos ? nuevo.lineas : previo.lineas,
-    productos_nuevos: trajoProductos
-      ? nuevo.productos_nuevos
-      : previo.productos_nuevos,
-    total_factura: nuevo.total_factura ?? previo.total_factura,
-    preguntas: nuevo.preguntas,
-  };
 }

@@ -4,11 +4,18 @@
  * real, activo y con rol ADMIN. Las respuestas son texto plano (sin Markdown)
  * de máximo ~3500 caracteres.
  */
+export interface ImagenBot {
+  base64: string;
+  mime: string;
+}
+
 export interface EntradaBot {
   chatId: string;
   usuarioId: number;
   texto?: string;
-  imagen?: { base64: string; mime: string };
+  imagen?: ImagenBot;
+  /** Varias fotos enviadas juntas (álbum). */
+  imagenes?: ImagenBot[];
 }
 
 /**

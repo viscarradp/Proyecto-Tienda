@@ -1,7 +1,6 @@
 import type { BotNucleo } from '../nucleo/contrato';
 import type { TelegramApi } from './telegram.api';
 import {
-  MSG_BIENVENIDA,
   MSG_ERROR,
   MSG_NO_ADMIN,
   MSG_NO_ENTIENDO,
@@ -113,11 +112,12 @@ describe('TelegramDespachador', () => {
     expect(nucleo.recibirMensaje).not.toHaveBeenCalled();
   });
 
-  it('/start saluda sin llamar al núcleo', async () => {
-    const { d, api, nucleo } = montar(usuarios);
+  it('/start va al núcleo (que responde con el menú)', async () => {
+    const { d, nucleo } = montar(usuarios);
     await d.procesar(msg({ text: '/start' }));
-    expect(api.sendMessage).toHaveBeenCalledWith('100', MSG_BIENVENIDA);
-    expect(nucleo.recibirMensaje).not.toHaveBeenCalled();
+    expect(nucleo.recibirMensaje).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: '100', texto: '/start' }),
+    );
   });
 
   it('texto -> núcleo y responde con sus botones', async () => {

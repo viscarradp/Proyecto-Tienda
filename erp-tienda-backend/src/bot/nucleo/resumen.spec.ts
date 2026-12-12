@@ -1,4 +1,4 @@
-import { Borrador, huellaBorrador } from './borrador';
+import { Borrador, huellaBorrador, validarObjetoModelo } from './borrador';
 import { Catalogo } from './catalogo';
 import {
   convertirLotes,
@@ -229,5 +229,212 @@ describe('huella del borrador en el botón guardar', () => {
     expect(huellaBorrador(borrador([linea({ cantidad: 3 })]))).not.toBe(
       huellaBorrador(a),
     );
+  });
+});
+
+describe('resumen de una compra vacía o sin líneas', () => {
+  const vacio = (extra: Partial<Borrador> = {}): Borrador => ({
+    proveedor: null,
+    origen_pago: null,
+    lineas: [],
+    productos_nuevos: [],
+    total_factura: null,
+    preguntas: [],
+    ...extra,
+  });
+
+  it('con compra vacía no muestra el total en cero', () => {
+    const r = respuestaBorrador(vacio(), catalogo);
+    expect(r.texto).toContain('Todavía no tengo nada de la compra.');
+    expect(r.texto).not.toContain('Total $0.00');
+    expect(r.texto).toContain('Me falta:');
+    expect(r.texto).not.toContain('Me falta saber');
+  });
+
+  it('las preguntas que el modelo dejó en el borrador no se imprimen (las hace él en su texto)', () => {
+    const r = respuestaBorrador(vacio({ preguntas: ['¿Cuántos?'] }), catalogo);
+    expect(r.texto).not.toContain('¿Cuántos?');
+    expect(r.texto.split('¿Qué compraste?').length - 1).toBe(1);
+  });
+
+  it('con proveedor pero sin líneas no muestra "Total $0.00"', () => {
+    const r = respuestaBorrador(vacio({ proveedor: 'La Fuente' }), catalogo);
+    expect(r.texto).not.toContain('Total $0.00');
+    expect(r.texto).toContain('Proveedor: La Fuente');
+  });
+});
+
+describe('producto nuevo dentro de una compra', () => {
+  const cat = new Catalogo(
+    [
+      {
+        id: 1,
+        productoId: 10,
+        producto: 'Pepsi',
+        descripcion: 'Unidad',
+        factor: 1,
+        precio: 0.7,
+        codigo: '7501',
+      },
+    ],
+    [{ id: 7, nombre: 'Accesorios' }],
+  );
+  const unidad = {
+    descripcion: 'Unidad',
+    factor: 1,
+    precio_venta: 0.25 as number | null,
+    codigo_barras: null as string | null,
+  };
+  const nuevo = (extra: Record<string, unknown> = {}) => ({
+    texto_original: 'colas de cabello',
+    nombre: 'Colas de cabello',
+    categoria_id: null,
+    descripcion_presentacion: 'Unidad',
+    factor: 1 as number | null,
+    unidad_venta: null,
+    cantidad: 20,
+    total_linea: 2 as number | null,
+    precio_venta: null,
+    presentaciones_venta: [unidad],
+    ...extra,
+  });
+  const compra = (
+    n: ReturnType<typeof nuevo>,
+    extra: Partial<Borrador> = {},
+  ) => ({
+    ...borrador([]),
+    proveedor: 'Los chinos',
+    origen_pago: 'CAPITAL' as const,
+    productos_nuevos: [n],
+    ...extra,
+  });
+
+  it('muestra costo por unidad, precio de venta y ganancia por unidad', () => {
+    const r = respuestaBorrador(compra(nuevo()), cat);
+    expect(r.texto).toContain('20 unidades a $0.1000 (se crea «por revisar»)');
+    expect(r.texto).toContain(
+      'Se vende: Unidad a $0.25 (ganancia $0.15 por unidad)',
+    );
+    expect(r.texto).toContain('Total $2.00');
+  });
+
+  it('con varias presentaciones calcula la ganancia de cada una', () => {
+    const r = respuestaBorrador(
+      compra(
+        nuevo({
+          presentaciones_venta: [
+            unidad,
+            {
+              descripcion: 'Paquete de 3',
+              factor: 3,
+              precio_venta: 0.65,
+              codigo_barras: null,
+            },
+          ],
+        }),
+      ),
+      cat,
+    );
+    expect(r.texto).toContain(
+      'Se vende: Paquete de 3 a $0.65 (ganancia $0.35 por paquete de 3)',
+    );
+    expect(r.texto).not.toContain('paquete de 3), dímelo');
+  });
+
+  it('con una sola presentación ofrece añadir otra', () => {
+    const r = respuestaBorrador(compra(nuevo()), cat);
+    expect(r.texto).toContain('paquete de 3');
+  });
+
+  it('con categoría dice dónde se crea', () => {
+    const r = respuestaBorrador(compra(nuevo({ categoria_id: 7 })), cat);
+    expect(r.texto).toContain('se crea en «Accesorios»');
+  });
+
+  it('vender por debajo del costo avisa pero no bloquea', () => {
+    const r = respuestaBorrador(
+      compra(
+        nuevo({ presentaciones_venta: [{ ...unidad, precio_venta: 0.05 }] }),
+      ),
+      cat,
+    );
+    expect(r.texto).toContain('pierdes $0.05 por unidad');
+    expect(r.texto).toContain('por debajo de lo que te costó');
+    expect(r.botones?.flat()[0].datos).toMatch(/^guardar:/);
+  });
+
+  it('sin precio de venta pregunta y no ofrece guardar', () => {
+    const r = respuestaBorrador(
+      compra(
+        nuevo({ presentaciones_venta: [{ ...unidad, precio_venta: null }] }),
+      ),
+      cat,
+    );
+    expect(r.texto).toContain(
+      '¿A cuánto vendes cada unidad de Colas de cabello?',
+    );
+    expect(r.botones?.flat().some((b) => b.datos.startsWith('guardar'))).toBe(
+      false,
+    );
+  });
+
+  it('un borrador viejo (solo precio_venta, sin presentaciones_venta) se evalúa igual', () => {
+    const { presentaciones_venta: _omitida, ...viejo } = nuevo({
+      precio_venta: 0.25,
+    });
+    void _omitida;
+    const r = respuestaBorrador(compra(viejo as ReturnType<typeof nuevo>), cat);
+    expect(r.texto).toContain('Se vende: Unidad a $0.25');
+  });
+
+  it('código de barras en producto nuevo se muestra en el resumen', () => {
+    const r = respuestaBorrador(
+      compra(
+        nuevo({
+          presentaciones_venta: [{ ...unidad, codigo_barras: '10070001755' }],
+        }),
+      ),
+      cat,
+    );
+    expect(r.texto).toContain('· código 10070001755');
+  });
+
+  it('código repetido en una presentación nueva: conflicto con botón para quitarlo', () => {
+    const r = respuestaBorrador(
+      compra(
+        nuevo({ presentaciones_venta: [{ ...unidad, codigo_barras: '7501' }] }),
+      ),
+      cat,
+    );
+    expect(r.texto).toContain('Ese código de barras ya es de «Pepsi»');
+    expect(r.botones?.flat().map((b) => b.datos)).toEqual([
+      'quitarcodigo',
+      'cancelar',
+    ]);
+  });
+
+  it('nombre igual a un producto activo: solo aviso', () => {
+    const r = respuestaBorrador(compra(nuevo({ nombre: 'pepsi' })), cat);
+    expect(r.texto).toContain(
+      'Ya tienes «Pepsi» a $0.70; si es otro, guárdalo igual.',
+    );
+    expect(r.botones?.flat()[0].datos).toMatch(/^guardar:/);
+  });
+
+  it('el costo por unidad sale de un precio unitario ("a 0.10 cada una")', () => {
+    const v = validarObjetoModelo(
+      {
+        productos_nuevos: [
+          {
+            nombre: 'Colas',
+            cantidad: 20,
+            precio_unitario: 0.1,
+            presentaciones_venta: [unidad],
+          },
+        ],
+      },
+      cat,
+    );
+    expect(v.ok && v.borrador.productos_nuevos[0].total_linea).toBe(2);
   });
 });

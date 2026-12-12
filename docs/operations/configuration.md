@@ -35,9 +35,10 @@ La dueña puede registrar compras escribiéndole al bot (texto o foto de la fact
 | `TELEGRAM_WEBHOOK_URL` | No (solo `webhook`) | URL pública completa, p. ej. `https://tu-backend.onrender.com/telegram/webhook`. Si está definida, el backend la registra en Telegram al arrancar. |
 | `TELEGRAM_WEBHOOK_SECRET` | Sí con `webhook` | Texto aleatorio de **16 caracteres o más** (`openssl rand -hex 24`). Telegram lo manda en `X-Telegram-Bot-Api-Secret-Token` y el backend responde 401 si no coincide. Con `NODE_ENV=production` y `webhook`, el servidor no arranca sin token ni secreto válido. |
 | `OPENROUTER_API_KEY` | Sí para que el bot entienda | Clave de OpenRouter. **Es un secreto** (mismo trato que el token). Sin ella el bot contesta "No pude leer eso ahora". |
-| `OPENROUTER_MODEL` | Sí para que el bot entienda | ID exacto del modelo en OpenRouter, p. ej. `anthropic/claude-sonnet-5.5`, `qwen/qwen3.8-max-0902` o `moonshotai/kimi-k3.1-pro` (los tres aceptan fotos; precios y criterio en [`../domain/bot.md`](../domain/bot.md)). Se cambia sin tocar código. |
-| `OPENROUTER_MODEL_VISION` | No | Modelo para las fotos de factura; si falta, se usa `OPENROUTER_MODEL` (que entonces debe aceptar imágenes). |
-| `OPENROUTER_DATA_COLLECTION` | No (default `deny`) | `deny` pide a OpenRouter solo proveedores que no guardan los datos; `allow` lo relaja si un modelo se queda sin proveedores. |
+| `OPENROUTER_MODEL` | Sí para que el bot entienda | ID exacto del modelo en OpenRouter, p. ej. `anthropic/claude-sonnet-5.5`, `qwen/qwen3.8-max-0902` o `moonshotai/kimi-k3.1-pro` (los tres aceptan fotos; precios y criterio en [`../domain/bot.md`](../domain/bot.md)). Se cambia sin tocar código. **Debe soportar herramientas (*tool calling*)**: el bot es un agente que consulta la base y propone; un modelo sin herramientas no sirve. |
+| `OPENROUTER_MODEL_VISION` | No | Modelo para las fotos de factura; si falta, se usa `OPENROUTER_MODEL` (que entonces debe aceptar imágenes). También debe soportar herramientas. |
+| `OPENROUTER_DATA_COLLECTION` | No (default `allow`) | `allow` habilita todos los proveedores de OpenRouter (incluidos los más económicos); `deny` restringe a proveedores que no guardan los datos. |
+| `OPENROUTER_REASONING_EFFORT` | No | Opcional (`none`, `minimal`, `low`, `medium`, `high`). Acota los tokens de pensamiento interno en modelos razonadores para bajar costo y latencia. |
 
 Solo se atienden chats privados (los grupos se ignoran). A quien no esté en `TELEGRAM_USUARIOS` el bot le contesta su
 número de Telegram para que se lo pase a quien administra el sistema.

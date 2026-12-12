@@ -1,5 +1,12 @@
 import { PrismaService } from '../../prisma/prisma.service';
 import { CatalogoIds } from './borrador';
+import { CATEGORIA_POR_REVISAR } from '../../productos/productos.service';
+import { normalizarTexto } from './alias.service';
+
+export interface CategoriaCat {
+  id: number;
+  nombre: string;
+}
 
 export interface PresentacionCat {
   id: number;
@@ -15,8 +22,43 @@ export interface PresentacionCat {
 export class Catalogo implements CatalogoIds {
   readonly porId = new Map<number, PresentacionCat>();
 
-  constructor(presentaciones: PresentacionCat[]) {
+  /** Categorías que ella puede elegir (sin la de "Por revisar"). */
+  readonly categorias: CategoriaCat[];
+
+  constructor(
+    presentaciones: PresentacionCat[],
+    categorias: CategoriaCat[] = [],
+  ) {
     for (const p of presentaciones) this.porId.set(p.id, p);
+    this.categorias = categorias;
+  }
+
+  tieneCategoria(id: number): boolean {
+    return this.categorias.some((c) => c.id === id);
+  }
+
+  nombreCategoria(id: number): string | null {
+    return this.categorias.find((c) => c.id === id)?.nombre ?? null;
+  }
+
+  /** Presentación activa que ya usa ese código de barras. */
+  porCodigo(codigo: string): PresentacionCat | undefined {
+    for (const p of this.porId.values()) if (p.codigo === codigo) return p;
+    return undefined;
+  }
+
+  /** Presentaciones de productos activos con el mismo nombre (normalizado). */
+  porNombre(nombre: string): PresentacionCat[] {
+    const n = normalizarTexto(nombre);
+    return [...this.porId.values()].filter(
+      (p) => normalizarTexto(p.producto) === n,
+    );
+  }
+
+  /** Texto compacto de categorías para el prompt: `[id nombre]`. */
+  categoriasParaPrompt(): string {
+    if (this.categorias.length === 0) return '(sin categorías)';
+    return this.categorias.map((c) => `[${c.id} ${c.nombre}]`).join(' ');
   }
 
   tienePresentacion(id: number): boolean {
@@ -54,6 +96,10 @@ export async function cargarCatalogo(prisma: PrismaService): Promise<Catalogo> {
     include: { presentaciones: true },
     orderBy: { id: 'asc' },
   });
+  const categorias = await prisma.categorias.findMany({
+    where: { nombre: { not: CATEGORIA_POR_REVISAR } },
+    orderBy: { nombre: 'asc' },
+  });
   const lista: PresentacionCat[] = [];
   for (const prod of productos) {
     for (const p of prod.presentaciones) {
@@ -68,5 +114,8 @@ export async function cargarCatalogo(prisma: PrismaService): Promise<Catalogo> {
       });
     }
   }
-  return new Catalogo(lista);
+  return new Catalogo(
+    lista,
+    categorias.map((c) => ({ id: c.id, nombre: c.nombre })),
+  );
 }
