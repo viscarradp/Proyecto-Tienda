@@ -34,11 +34,14 @@ la tienda vuelve al cuaderno — y cada regreso al cuaderno erosiona la adopció
   y queda como "deuda de stock" con un aviso (ver [`inventario.md`](inventario.md)). Como
   la captura es una venta normal, también admite `Idempotency-Key`.
 
-## Lo que NO se construyó (a propósito)
+## Lo que SÍ y lo que NO se construyó en PWA
 
-- **Offline-first real**: sin PWA con cola local, sin sincronización, sin resolución de conflictos. Requeriría semanas de
-  trabajo y meter complejidad de sincronización en el corazón del sistema (FIFO, turnos, efectivo); sería sobreingeniería
-  para una tienda de colonia. Si los apagones resultan frecuentes y largos, se puede reconsiderar una captura offline más
-  rica, pero solo cuando el dolor lo justifique.
+- **PWA instalable (con aviso sin conexión):** la app incluye manifest (`app/manifest.ts`), íconos (`public/icons/`) y un
+  service worker mínimo (`public/sw.js`) que permite instalarla a pantalla completa en celular/tablet y solo cachea los
+  estáticos de la interfaz y la pantalla `/offline`. Nunca cachea respuestas del backend ni sesiones. Si se cae el
+  internet, abre `/offline` recordando anotar las ventas en el cuaderno y usar **"Venta del cuaderno"** al regresar.
+- **Offline-first real (descartado a propósito):** sin cola local de ventas, sin sincronización y sin resolución de
+  conflictos. Meter sincronización en el corazón del sistema (FIFO, turnos, efectivo) sería sobreingeniería para una
+  tienda de colonia.
 - La "Venta del cuaderno" y su fecha **persisten entre recargas de la página** (`sessionStorage`): una recarga a mitad de la
   captura no registra la venta con la hora de ahora.
