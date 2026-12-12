@@ -93,7 +93,7 @@
 4. **Render.** Cambiar `WHATSAPP_PHONE_NUMBER_ID` por el id del número nuevo. Si el usuario del sistema tiene asignada
    la cuenta de WhatsApp, el mismo token sirve.
 5. **App en modo "Activo".** Con la app en modo desarrollo, Meta no entrega algunos avisos del webhook. Para pasarla a
-   "Activo" pide una URL de política de privacidad (pendiente: una página simple en el frontend).
+   "Activo" usa la URL pública de política de privacidad del frontend (`https://<tu-frontend>/privacidad`).
 6. **Contacto.** La dueña guarda el número como "Tienda (bot)".
 
 ## Ayuda opcional: el MCP de Meta
