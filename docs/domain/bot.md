@@ -1,21 +1,37 @@
-# Bot de compras (núcleo, Telegram y WhatsApp)
+# Bot asistente (núcleo, Telegram y WhatsApp)
 
 > Código: el núcleo vive en `erp-tienda-backend/src/bot/nucleo/` y cada canal es un adaptador aparte:
 > `src/bot/telegram/` y `src/bot/whatsapp/`. Los adaptadores solo hablan con el núcleo por el contrato de `contrato.ts`
 > y conviven: comparten núcleo, memoria y reglas.
 
-La dueña registra **compras de mercadería por chat** (Telegram o WhatsApp): escribe "Compré 2 cajas de coca de lata a 20 cada una y 10 libras
-de frijol en 8 dólares, a La Fuente, lo pagué de la gaveta" o manda la **foto de la factura**. El bot le muestra lo que
-entendió y ella confirma con un botón.
+El bot es un **asistente operativo con herramientas** (un agente): la dueña le escribe como a una persona ("hola", "agrega
+Coca-Cola 600 a 0.75", "compré 20 colas de cabello a 0.10, las vendo a 0.25", "¿cómo vamos hoy?", "pagué $25 de luz",
+"aboné $50 a La Fuente", "se vencieron 2 yogures") o le manda **una o varias fotos** (factura o producto/código de barras).
+La IA conversa, **consulta la base** con herramientas de solo lectura y **propone** la operación; el código valida la
+propuesta, le muestra a la dueña el resumen con los números y ella **confirma con un botón**.
 
-## Arquitectura: flujo controlado por código, no un agente libre
+## Arquitectura: agente con herramientas de lectura; solo el botón escribe
 
-- El modelo de IA **solo interpreta** y devuelve un **borrador** en JSON. **Nunca escribe en la base ni decide guardar.**
-- El código valida el borrador, guarda el estado de la conversación y arma las preguntas y botones.
-- Solo cuando la dueña toca **[Sí, guardar]** el código llama a los servicios existentes (`ProductosService`,
-  `PresentacionesService`, `ComprasService`). Así se aplican las mismas reglas que en la app: FIFO por lotes, registrar y
-  avisar ([ADR 0011](../decisions/0011-registrar-y-avisar.md)), autor de la compra y anular sin borrar
+- **Regla de oro:** el modelo puede CONSULTAR todo lo que necesite (`buscar_productos`, `listar_categorias`,
+  `buscar_proveedores`, `estado_caja`, `resumen_negocio`, `ver_deudas`, `listar_categorias_gasto`), pero **no tiene ninguna
+  herramienta de escritura**. Solo PROPONE (`proponer_compra`, `proponer_producto`, `proponer_categoria`,
+  `proponer_edicion_producto`, `proponer_gasto`, `proponer_abono`, `proponer_ajuste`); el código valida cada propuesta y
+  únicamente el botón **[Sí, guardar]** (con huella) llama a los servicios existentes (`ProductosService`, `ComprasService`,
+  `CategoriasService`, `PresentacionesService`, `MovimientosFinancierosService`, `CuentasPorPagarService`,
+  `AjustesInventarioService`). Así se aplican las mismas reglas que en la app: FIFO por lotes, registrar y avisar
+  ([ADR 0011](../decisions/0011-registrar-y-avisar.md)), autor y anular sin borrar
   ([ADR 0012](../decisions/0012-anular-sin-borrar.md)).
+- **Los números los muestra el código:** el mensaje final es el texto corto del modelo **más** el resumen que arma el código
+  (con "Me falta:" si aplica y los botones solo si la propuesta está completa). Un total, un costo o una ganancia nunca
+  salen del modelo. Si el modelo dice que "guardó" algo, el código añade "todavía no se guardó nada".
+- **Lo que queda en código, sin IA:** `/cancelar` y "cancelar"; "menú", "inicio", `/start` y `/menu` (el menú al
+  instante); y todos los botones (`guardar`, `guardarp`, `guardarop`, `pago:`, `origenop:`, `deshacer`, `deshacerp`,
+  `deshacerc`, `deshacerm`, `deshacera`, `quitarcodigo`, `cancelar`, `menu:*`). Todo lo demás, incluido "hola", lo atiende
+  el agente.
+- Código: `agente.ts` (el bucle), `herramientas.ts` (definiciones y ejecución), `prompt.ts`, `conversacion.ts`
+  (memoria), `menu.ts`, `borrador.ts` / `borrador-producto.ts` (propuestas y validadores), `resumen.ts` /
+  `resumen-producto.ts` (resumen y botones), `alta-producto.ts` (alta y deshacer de productos), `operaciones.ts`
+  (categorías, edición de productos, gastos, abonos y ajustes de inventario) y `llm/` (cliente de IA con herramientas).
 
 ## Contrato con el adaptador (`contrato.ts`)
 
@@ -84,21 +100,21 @@ Usa la **WhatsApp Cloud API oficial de Meta**. Mismo núcleo y mismas reglas que
 
 ## Flujo
 
-1. **Mensaje** (texto y/o foto) → se arma el contexto (catálogo con ids, memoria de equivalencias, borrador actual) y se
-   le pide el JSON al modelo. Si el JSON no cumple la forma, se **reintenta una vez** mandándole el error de validación.
-   Si falla otra vez, o falla la red/cuota/modelo, la respuesta es "No pude leer eso ahora, intenta de nuevo en un
-   momento" y el borrador anterior se conserva.
-2. Se aplican los **alias exactos**, se **une** con el borrador previo (la dueña corrige escribiendo: "no, eran 3
-   cajas") y se guarda en `bot_conversaciones`.
-3. Respuesta: una línea por producto con la conversión a unidades base, el total, proveedor y pago, y **"Me falta
-   saber"** con lo pendiente. Ejemplo:
+1. **Mensaje** (texto y/o foto) → si no es un atajo sin IA (cancelar, menú), pasa al **agente** (ver abajo). Si la IA
+   falla (red, cuota, modelo) o el agente se pasa del límite de llamadas, la respuesta es "No pude leer eso ahora,
+   intenta de nuevo en un momento" y el estado anterior (memoria y propuesta) **no se toca**.
+2. Cada propuesta de compra pasa por los **alias exactos** y se **une** con la propuesta previa (el proveedor y el pago que
+   ya tenía se conservan si el modelo no los manda); se guarda en `bot_conversaciones` junto con la memoria.
+3. Respuesta: una línea por producto con la conversión a unidades base, el total, proveedor y pago, y **"Me falta:"**
+   con lo pendiente (las preguntas con palabras las hace el modelo; los faltantes los lista el código). Ejemplo:
    `1. 2 Caja (24 c/u) de Coca-Cola 355ml por $40.00 → 48 unidades a $0.8333` y
    `Total $48.00 · Proveedor: La Fuente · Pago: gaveta`. Si compró por algo que no es una presentación del catálogo,
    se ve el paquete: `1. 2 Caja (24 Unidad c/u) de Coca-Cola 355ml por $40.00 → 48 unidades a $0.8333`.
 4. **Botones.** Falta el pago: `[Gaveta] [Bóveda] [Quedó fiado]` (`pago:GAVETA|BOVEDA|CREDITO`). Borrador completo:
-   `[Sí, guardar] [Cancelar]` (`guardar:<huella>`, `cancelar`). El pago "capital de la dueña" solo se fija escribiéndolo.
-5. **Guardar:** primero los productos nuevos, luego la compra. Un borrador está completo cuando tiene proveedor, forma de
-   pago, todas las líneas resueltas en el catálogo con su total, y precio de venta de cada producto nuevo. Si hay un
+   `[Sí, guardar] [Cancelar]` (`guardar:<huella>`, `cancelar`). El pago "capital de la dueña" lo fija el agente cuando ella lo dice ("de mi bolsa").
+5. **Guardar:** primero los productos nuevos, luego la compra. Una propuesta está completa cuando tiene proveedor, forma de
+   pago, todas las líneas resueltas en el catálogo con su total, precio de venta de cada presentación de los productos
+   nuevos y ningún conflicto (código de barras repetido). Si hay un
    error de reglas se dice en palabras de tienda (gaveta sin caja abierta → "No hay caja abierta. ¿La pagaste de la
    bóveda o quedó fiada?") y el borrador se conserva. Un segundo toque de "guardar" no guarda dos veces (el borrador se
    reclama).
@@ -109,10 +125,10 @@ Usa la **WhatsApp Cloud API oficial de Meta**. Mismo núcleo y mismas reglas que
    después de ese mensaje. Esto es lo que tengo ahora:" con el resumen vigente y sus botones. Un `guardar` sin huella
    (botón de antes de este cambio) tampoco guarda.
 6. **Respuesta al guardar:** "Listo: compra #N por $X." + los `avisos` de registrar y avisar + `[Deshacer]`
-   (`deshacer:<id>`).
+   (`deshacer:<id>`) `[Menú]` (`menu:inicio`).
 7. **Deshacer:** anula la compra con `ComprasService.anular` y el motivo "Deshecho desde Telegram" (o "Deshecho desde WhatsApp" en los chats `wa:`). Solo si la compra es
    del mismo usuario y de hace menos de 10 minutos; después, se corrige desde la app.
-8. `/cancelar` o "cancelar" descarta el borrador. Un borrador de más de 24 h se descarta solo.
+8. `/cancelar` o "cancelar" descarta lo que esté en curso (compra o producto). Un borrador de más de 24 h se descarta solo.
 
 ### Mapa de pago
 
@@ -148,68 +164,176 @@ ella nombró (por caja si compró cajas): "2 cajas de coca de 24 a $20 c/u" guar
   código quita el paquete antes de mostrar el borrador (`quitarPaqueteRedundante`), para no guardar 24 × 24.
 - Los borradores guardados antes de este campo no lo tienen: se leen como `paquete: null`.
 
-### Productos nuevos
+### Productos nuevos (dentro de una compra)
 
-Se crean con `ProductosService.createRapido` (categoría "Por revisar", `por_revisar = true`) con **solo su unidad de
-venta**: "Unidad" (o `unidad_venta`, p. ej. "Libra") ×1 con `precio_venta` = precio de **una unidad suelta**, que el bot
-pregunta antes de guardar. **Nunca se crea una presentación de caja**: la caja es cómo se compró, no algo que se venda
-(así no aparece en el punto de venta). Si lo comprado venía por paquete (`factor` > 1), la línea resultante usa la
-unidad de venta con `paquete = { descripcion_presentacion, unidades: factor }`, para que la memoria lo recuerde. Si no
-dijo cuántas trae (`factor` null) se pregunta igual que arriba. Tras crear cada producto, pasa a ser una línea del
-borrador guardado, para no duplicarlo si la compra falla y se reintenta.
+Un `productos_nuevos[i]` trae lo comprado (`descripcion_presentacion`, `factor` = cuántas unidades sueltas trae,
+`cantidad`, `total_linea` o `precio_unitario`), su `categoria_id` (opcional, solo una existente) y
+`presentaciones_venta`: **con qué presentaciones se vende** (`descripcion`, `factor`, `precio_venta`, `codigo_barras`),
+normalmente "Unidad" ×1 y, si ella quiere, otras (paquete de 3). Al guardar se crea el producto con **todas** sus
+presentaciones de venta: con categoría, `ProductosService.create`; sin categoría, "Por revisar" (`por_revisar = true`) con
+`createRapido` si trae una sola presentación y `createPorRevisar` si trae varias. **Nunca se crea una presentación de
+caja** salvo que ella la venda: la caja es cómo se compró. Si lo comprado venía por paquete (`factor` ≠ el de la
+presentación base), la línea usa esa presentación con `paquete = { descripcion_presentacion, unidades }`, para que la
+memoria lo recuerde; si no dijo cuántas trae (`factor` null) se pregunta como arriba. Tras crear cada producto, pasa a
+ser una línea de la propuesta guardada, para no duplicarlo si la compra falla y se reintenta.
+
+El **resumen muestra el costo por unidad, el precio de venta y la ganancia por unidad** de cada presentación
+("20 unidades a $0.1000 (se crea «por revisar»)" y "Se vende: Unidad a $0.25 (ganancia $0.15 por unidad)"); vender por
+debajo del costo avisa pero no bloquea. Con una sola presentación ofrece "si quieres vender también por otra presentación
+(por ejemplo, paquete de 3), dímelo".
+
+## El agente
+
+### Bucle (`agente.ts`)
+
+Por mensaje se le pasa al modelo: el system prompt, el **historial reciente** (los últimos turnos, como mensajes
+`user`/`assistant`), la **propuesta actual** (JSON) y el mensaje nuevo entre `<<<MENSAJE>>>` y `<<<FIN>>>`, con las
+herramientas (`tool_choice: 'auto'`). Se ejecuta lo que pida, se le devuelve el resultado como mensaje `tool` y se
+repite hasta que contesta sin pedir más. **Máximo 6 llamadas al modelo por mensaje** y 5 herramientas por respuesta; si
+se pasa, o la IA falla, se responde "No pude leer eso ahora" sin perder el estado. En el log solo quedan los **nombres**
+de las herramientas usadas, nunca sus argumentos ni datos personales.
+
+Costo aproximado: de **2 a 4 llamadas al modelo por mensaje** (una consulta simple o una propuesta suelen ser 2: la
+herramienta y la respuesta; una compra con producto nuevo, 3 o 4: buscar, proponer, a veces corregir, responder).
+
+### Herramientas
+
+Solo lectura (salidas compactas, máximo 15 resultados; los argumentos se validan y nunca se devuelven secretos ni el
+texto de errores internos):
+
+| Herramienta                                    | Qué hace                                                                                                                                                                              |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `buscar_productos({ texto?, codigo_barras? })` | Productos activos o no, sin importar tildes: id, nombre, activo, por_revisar, categoría, presentaciones (id, descripción, factor, precio de venta, código) y existencias en unidades. |
+| `listar_categorias()`                          | Categorías que se pueden usar (id y nombre; sin "Por revisar").                                                                                                                       |
+| `buscar_proveedores({ texto? })`               | Proveedores de compras anteriores (nombre, cuántas compras, última fecha).                                                                                                            |
+| `estado_caja()`                                | Si hay turno abierto (la Gaveta lo necesita) y los saldos de la Gaveta y de la Bóveda.                                                                                                |
+
+Propuesta (**no escriben**: validan y guardan la propuesta en memoria; responden `{ ok, completo, faltantes, avisos,
+conflictos }` para que el modelo pregunte lo que falte con sus palabras):
+
+| Herramienta                                                                                   | Qué hace                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proponer_producto({ nombre, categoria_id?, presentaciones[] })`                              | Producto nuevo con al menos una presentación. **Reemplaza** la propuesta anterior.                                                                             |
+| `proponer_compra({ proveedor?, origen_pago?, lineas[], productos_nuevos[], total_factura? })` | Compra: lo que ya existe va en `lineas` (por `presentacion_id`) y lo nuevo en `productos_nuevos`. El proveedor y el pago previos se conservan si no se mandan. |
+| `mostrar_menu()`                                                                              | Marca que la respuesta lleve los botones del menú (así el agente saluda con naturalidad y adjunta el menú).                                                    |
+
+Una sola propuesta a la vez: si hay una compra a medias y pide un producto (o al revés), la herramienta responde con un
+conflicto y el modelo le pide que termine o cancele. Los avisos (nombre igual a un producto activo: "Ya tienes «X» a
+$Y; si es otro, guárdalo igual") no bloquean; los **conflictos reales** (código de barras repetido, en la base o dentro
+de la propuesta) sí, con el botón **[Quitar el código]** (`quitarcodigo`, quita solo los que chocan).
+
+### Memoria (`bot_conversaciones.borrador`, sin cambios de esquema)
+
+```json
+{ "v": 2, "turnos": [{ "rol": "dueña" | "bot", "texto": "..." }], "propuesta": { "tipo": "compra" | "producto", "borrador": { } } | null }
+```
+
+Los últimos **12 turnos** (textos recortados a ~600 caracteres; una foto se anota como `[foto de factura]`, nunca se
+guarda la imagen) y la propuesta actual. La vida sigue siendo de 24 h. **Una fila vieja sin `v: 2`** es una conversación
+nueva: con el borrador vacío se descarta, y con datos de compra se conserva como propuesta de compra. (Así una compra
+vacía de antes no deja al bot "en modo compra".) Guardar o cancelar borra la fila.
+
+### Botones y límites de WhatsApp
+
+- Menú: `[Registrar compra] [Agregar producto] [Ayuda]` (`menu:compra`, `menu:producto`, `menu:ayuda`); con algo a medias
+  el primero es `[Seguir con la compra]` / `[Seguir con producto]` (`menu:seguir`, muestra el resumen vigente).
+  `menu:compra|producto|ayuda` **le pasan al agente una intención en texto** ("Quiero registrar una compra.", "Quiero
+  agregar un nuevo producto.", "¿Qué puedes hacer? Necesito ayuda."); `menu:inicio` es el menú sin IA.
+- Compra: `pago:GAVETA|BOVEDA|CREDITO`, `guardar:<huella>`, `cancelar`, `deshacer:<id>` + `[Menú]` (`menu:inicio`).
+  Producto: `guardarp:<huella>`, `quitarcodigo`, `deshacerp:<id>` + `[Registrar compra]`. La **huella** funciona igual en
+  ambos: un botón de un resumen viejo no guarda ("Esa compra / Ese producto cambió después de ese mensaje…").
+- ≤ 3 botones por respuesta rápida, títulos ≤ 20 caracteres, `datos` ≤ 64 bytes y cuerpo interactivo ≤ 1024 (el
+  adaptador de WhatsApp parte el texto largo). Telegram dibuja lo mismo.
+
+### Agregar un producto por el bot (solo ADMIN)
+
+Ejemplo: "Agrega Coca-Cola 600 ml, la vendo a 0.75, código 7501055300075". El agente **busca primero**: si ya existe, dice
+"Ya tienes «Coca-Cola 600 ml» a $0.70. ¿Es otro producto?" y no propone un duplicado sin que ella lo confirme. Si no,
+propone: nombre, categoría (solo una de `listar_categorias`; si no encaja, "Por revisar") y presentaciones con su precio y
+código. Validación en código (lo que validaría el DTO): nombre no vacío y ≤ 150 caracteres, precio > 0 con 2 decimales y
+≤ $999,999.99, factor > 0, código de barras solo dígitos y sin repetirse. Al guardar: "Listo, agregué «X» a $0.75." +
+dónde quedó (categoría o "Por revisar") + el aviso de que **no tiene existencias** (entran con una compra) +
+`[Deshacer]` `[Registrar compra]`. **Deshacer:** 10 minutos desde que se creó el producto (no hay autor en `productos`),
+con `ProductosService.remove`: se borra si no tiene historial; si ya lo tiene, queda **desactivado** y el bot lo dice.
+
+### Compra por impulso
+
+"Estaba en los chinos y compré 20 colas de cabello a 0.10 cada una, las quiero vender a 0.25": el agente busca, ve que no
+existen y propone una compra con producto nuevo (presentación de venta "Unidad" a $0.25). Pregunta lo que falte (de dónde
+salió el dinero; si fue de su bolsa, es capital de la dueña) y ofrece otra presentación (paquete de 3). El resumen del
+código muestra costo por unidad, precio y ganancia. Al guardar se crea el producto con todas sus presentaciones y se
+registra la compra: las existencias entran con su costo.
+
+### Otros casos
+
+- **Consultas** ("¿cuántas cocas me quedan?", "¿a cuánto vendo el frijol?"): las responde con `buscar_productos`, sin
+  propuesta ni botones.
+- **Fuera de alcance** (cambiar precios, ventas del día, gastos): lo dice con amabilidad y la manda a la app.
+- **Nunca dice que guardó algo:** eso solo lo hace el botón.
 
 ## Memoria de equivalencias (`bot_alias`)
 
 `texto_normalizado` (minúsculas, sin tildes, espacios simples) + `proveedor` (normalizado, opcional) + `paquete`
 (normalizado, opcional) → `presentacion_id`, con `usos` y, si hay paquete, `unidades_paquete` (el último valor
-confirmado). Al **guardar**, cada línea guarda o refuerza su alias. Antes de interpretar se le pasan al
-modelo los ~200 más usados, y si el texto de una línea coincide **exactamente** con un alias, el código fija la
+confirmado). Al **guardar**, cada línea guarda o refuerza su alias. Cuando el modelo
+propone una compra, si el texto de una línea coincide **exactamente** con un alias, el código fija la
 presentación aunque el modelo dude (prefiere el alias del mismo proveedor, luego el más usado). Excepción: si en una
 corrección ella ya tenía esa línea con otra presentación y el modelo la cambió a propósito, se respeta el cambio.
 Solo cuenta la memoria con el mismo paquete (o sin paquete si la línea no trae). Además, si una línea trae paquete sin
 `unidades`, el código lo rellena desde la memoria (mismo texto + mismo paquete + misma presentación; primero el del mismo
-proveedor, luego el de más usos) y no pregunta. Al modelo le llega como
-`"galletas" en caja -> 123 (caja = 12)`.
+proveedor, luego el de más usos) y no pregunta. (El modelo ya no recibe esta memoria en el prompt: la aplica el código al
+validar la propuesta.)
 
 ## Tablas
 
 Definidas en [`../architecture/data-model.md`](../architecture/data-model.md).
 
-- `bot_conversaciones`: `chat_id` único, `usuario_id`, `borrador` Json, `estado` (`BORRADOR` | `GUARDANDO`),
-  `actualizado_en`.
+- `bot_conversaciones`: `chat_id` único, `usuario_id`, `borrador` Json (la memoria `v: 2` de arriba; una fila vieja sin
+  `v` es una conversación nueva), `estado` (`BORRADOR` | `GUARDANDO`), `actualizado_en`.
 - `bot_alias`: `texto_normalizado`, `proveedor`, `presentacion_id`, `usos`, `paquete` y `unidades_paquete` (opcionales),
   `creado_por_id`, `creado_en`.
 
 ## Seguridad
 
-- **El modelo no tiene herramientas**: no puede llamar a nada, solo devuelve texto. Cualquier orden dentro del mensaje o de
-  la foto es dato; el prompt (regla 11) manda ignorarla y, aunque la obedeciera, lo único que puede producir es un
-  borrador que la dueña ve antes de confirmar.
-- Lo que devuelve el modelo se valida con tipos estrictos (`borrador.ts`): ids que existan en el catálogo, cantidades > 0,
-  topes de las columnas.
-- Solo usuarios ADMIN activos. Deshacer solo del mismo usuario y en 10 minutos.
-- Privacidad: se envía a OpenRouter con `provider.data_collection = "deny"` (solo proveedores que no guardan ni entrenan
-  con los datos). Va el catálogo (nombres, presentaciones y precios de venta) y los mensajes/fotos de la dueña; **no**
-  van saldos, ventas ni datos de personas.
+- **El modelo no puede escribir**: sus herramientas son de lectura o de propuesta en memoria. Cualquier orden dentro del
+  mensaje, de la foto o de un resultado de herramienta es dato; el prompt manda ignorarla y, aunque la obedeciera, lo
+  único que puede producir es una propuesta que la dueña ve antes de confirmar con el botón.
+- Lo que propone el modelo se valida con tipos estrictos (`borrador.ts`, `borrador-producto.ts`): ids que existan en el
+  catálogo, categorías existentes, cantidades y precios > 0, topes de las columnas, códigos de barras solo dígitos. Las
+  herramientas devuelven errores cortos al modelo y nunca el texto de un error interno de la base.
+- Solo usuarios ADMIN activos. Deshacer una compra solo del mismo usuario y en 10 minutos.
+- Privacidad: se envía a OpenRouter con `provider.data_collection = "allow"` por defecto (permite proveedores más
+  baratos; si se requiere restringir a proveedores que no guardan datos, definir `OPENROUTER_DATA_COLLECTION=deny`).
+  Va lo que el modelo consulta (productos, presentaciones, precios de venta y existencias, categorías, proveedores,
+  saldos de Gaveta y Bóveda si pregunta) y los mensajes/fotos de la dueña; **no** van ventas ni datos de personas.
 - La clave nunca se imprime en logs.
 
 ## Variables de entorno
 
-| Variable                     | Para qué                                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY`         | Clave de OpenRouter. Sin ella el bot responde "No pude leer eso ahora".                                                |
-| `OPENROUTER_MODEL`           | Modelo para texto (ID exacto de OpenRouter).                                                                           |
-| `OPENROUTER_MODEL_VISION`    | Modelo para fotos (opcional; si falta usa `OPENROUTER_MODEL`, que entonces debe aceptar imágenes).                     |
-| `OPENROUTER_DATA_COLLECTION` | Opcional. `deny` (default) o `allow`. Si un modelo no tiene proveedores que cumplan `deny`, OpenRouter responde error. |
+| Variable                      | Para qué                                                                                                                     |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`          | Clave de OpenRouter. Sin ella el bot responde "No pude leer eso ahora".                                                      |
+| `OPENROUTER_MODEL`            | Modelo para texto (ID exacto de OpenRouter). **Debe soportar herramientas (_tool calling_).**                                |
+| `OPENROUTER_MODEL_VISION`     | Modelo para fotos (opcional; si falta usa `OPENROUTER_MODEL`, que entonces debe aceptar imágenes). También con herramientas. |
+| `OPENROUTER_DATA_COLLECTION`  | Opcional. `allow` (default) o `deny` (restringe a proveedores que no guardan ni entrenan con los datos).                     |
+| `OPENROUTER_REASONING_EFFORT` | Opcional (`none`, `minimal`, `low`, `medium`, `high`). Acota el pensamiento interno en modelos razonadores.                  |
 
-Timeout de 60 s por llamada. Se pide `response_format: json_object`.
+Timeout de 60 s por llamada. Se llama al chat con `tools` y `tool_choice: "auto"` (sin `response_format`): el cliente
+(`ClienteLlm.chat`) devuelve el texto y las `tool_calls` (id, nombre, argumentos JSON) y acepta mensajes `assistant` con
+`tool_calls` y mensajes `tool`. Con foto se usa el modelo de visión.
 
 ## Pruebas
 
-- Unitarios: `conversion.spec.ts`, `borrador.spec.ts` (validador, alias, unión de borradores), `resumen.spec.ts`
-  (paquete, pregunta de unidades).
-- e2e: `test/bot-nucleo.e2e-spec.ts`, con un `ClienteLlm` falso (sin red); incluye la huella de "guardar" de un resumen
-  viejo. Webhooks: `test/telegram-webhook.e2e-spec.ts` y `test/whatsapp-webhook.e2e-spec.ts` (verificación GET, firma,
-  modo apagado).
+- Unitarios: `conversion.spec.ts`, `borrador.spec.ts` (validador, alias, unión), `resumen.spec.ts` (paquete, producto nuevo
+  con costo, precio y ganancia, conflictos), `menu.spec.ts`, `borrador-producto.spec.ts`, `resumen-producto.spec.ts`,
+  `conversacion.spec.ts` (memoria y filas viejas), `herramientas.spec.ts` (cada herramienta), `agente.spec.ts` (el bucle:
+  límite, fallas, historial) y `bot-nucleo.service.spec.ts` (el servicio con un Prisma en memoria y una IA con guion de
+  `tool_calls`, en `falsos.spec.ts`: el caso de la fila vieja, la compra por impulso, producto existente, huella,
+  deshacer). `llm/openrouter.cliente.spec.ts` prueba el cliente con `fetch` simulado y `productos.service.spec.ts` el alta
+  "por revisar" con varias presentaciones.
+- e2e: `test/bot-nucleo.e2e-spec.ts` (compras; la IA falsa convierte `cola.push(json)` en una llamada a `proponer_compra`)
+  y `test/bot-asistente.e2e-spec.ts` (agente: "hola", compra por impulso con 2 presentaciones, lote y movimiento, producto
+  existente sin duplicado, proponer → guardar → deshacer, código repetido, consulta, fila vieja, memoria). Webhooks:
+  `test/telegram-webhook.e2e-spec.ts` y `test/whatsapp-webhook.e2e-spec.ts` (verificación GET, firma, modo apagado).
 - Unitarios de WhatsApp: `whatsapp.api.spec.ts` (con `fetch` simulado), `whatsapp.despachador.spec.ts`,
   `whatsapp.controller.spec.ts` (GET y firma con cuerpo crudo) y `config-produccion-whatsapp.spec.ts`.

@@ -5,5 +5,6 @@ import { MovimientosFinancierosController } from './movimientos_financieros.cont
 @Module({
   controllers: [MovimientosFinancierosController],
   providers: [MovimientosFinancierosService],
+  exports: [MovimientosFinancierosService],
 })
 export class MovimientosFinancierosModule {}

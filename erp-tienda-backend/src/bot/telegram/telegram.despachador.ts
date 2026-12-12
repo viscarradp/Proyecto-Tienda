@@ -17,10 +17,9 @@ import {
 export const MAX_BYTES_IMAGEN = 5 * 1024 * 1024;
 const MIMES_IMAGEN = ['image/jpeg', 'image/png'];
 
-export const MSG_BIENVENIDA =
-  'Hola. Escríbeme lo que compraste o mándame la foto de la factura, y te ayudo a registrar la compra.';
-export const MSG_NO_ENTIENDO = 'Por ahora entiendo texto y fotos de facturas.';
-export const MSG_NO_ADMIN = 'Las compras las registra la dueña.';
+export const MSG_NO_ENTIENDO =
+  'Por ahora entiendo texto y fotos (de facturas o productos).';
+export const MSG_NO_ADMIN = 'Esto lo hace la dueña.';
 export const MSG_ERROR = 'Algo falló, intenta de nuevo';
 export const MSG_IMAGEN_GRANDE =
   'La foto es muy pesada (máximo 5 MB). Mándala de nuevo más liviana.';
@@ -103,10 +102,6 @@ export class TelegramDespachador {
     const { usuarioId } = auth;
 
     if (msg.text !== undefined) {
-      if (/^\/start(@\w+)?(\s|$)/.test(msg.text)) {
-        await this.api.sendMessage(chatId, MSG_BIENVENIDA);
-        return;
-      }
       await this.consultarNucleo(chatId, {
         chatId,
         usuarioId,

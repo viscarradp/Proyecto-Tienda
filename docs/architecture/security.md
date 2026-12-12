@@ -69,7 +69,7 @@
 | Un error de conexión ociosa tumba el proceso; pool sin tope | `DB_POOL_MAX` + timeouts + `pool.on('error')` | `prisma.service.ts`, `common/pool-config.ts` |
 | Usuario despedido con token vigente | Validación del usuario en cada request; los usuarios se desactivan, no se borran | `jwt.strategy.ts`, [`roles-y-permisos.md`](../domain/roles-y-permisos.md) |
 | Webhook del bot abierto o mal configurado | Con `NODE_ENV=production` y `TELEGRAM_MODO=webhook`, el arranque exige `TELEGRAM_BOT_TOKEN` y un `TELEGRAM_WEBHOOK_SECRET` de 16 caracteres o más; solo usan el bot los usuarios de `TELEGRAM_USUARIOS` (ADMIN activos) | `common/config-produccion.ts`, `bot/telegram/telegram.controller.ts` |
-| Datos de compras enviados a un proveedor de IA que los conserve | `OPENROUTER_DATA_COLLECTION=deny` por defecto: se piden solo proveedores que no guardan los datos; `allow` es opt-in | `bot/nucleo/llm/openrouter.cliente.ts` |
+| Datos de compras enviados a un proveedor de IA | `OPENROUTER_DATA_COLLECTION=allow` por defecto (decisión del negocio para usar proveedores económicos); se puede activar `deny` por env. Nunca se envían datos de ventas ni clientes | `bot/nucleo/llm/openrouter.cliente.ts` |
 | Tablas expuestas por la API de datos de Supabase | RLS activado **sin políticas** en todas las tablas de `public`: la API de datos (PostgREST) no las expone; el backend entra como dueño de las tablas. Defensa en profundidad, no sustituye la autorización del backend | Supabase, ver [`../operations/deployment.md`](../operations/deployment.md) |
 | Datos de la tienda perdidos o expuestos en un respaldo | Respaldo nocturno **cifrado** (AES-256) con `pg_dump` | [`../operations/respaldos.md`](../operations/respaldos.md) |
 

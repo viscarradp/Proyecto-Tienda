@@ -205,10 +205,11 @@ describe('WhatsappDespachador', () => {
       expect(nucleo.recibirMensaje).toHaveBeenCalledTimes(1);
     });
 
-    it('ignora las reacciones sin responder nada, ni a quien no está autorizado', async () => {
+    it('ignora reacciones y unsupported (p. ej. envoltorio de álbum) sin responder nada', async () => {
       const { d, api, nucleo } = montar(usuarios);
       await d.procesar(payload([mensaje({ type: 'reaction' })]));
       await d.procesar(payload([mensaje({ type: 'reaction' }, '50355550000')]));
+      await d.procesar(payload([mensaje({ type: 'unsupported' })]));
       expect(api.enviar).not.toHaveBeenCalled();
       expect(api.enviarTexto).not.toHaveBeenCalled();
       expect(api.marcarLeidoEscribiendo).not.toHaveBeenCalled();
@@ -365,6 +366,53 @@ describe('WhatsappDespachador', () => {
         MSG_IMAGEN_FALLO,
       );
       expect(nucleo.recibirMensaje).not.toHaveBeenCalled();
+    });
+
+    it('agrupa varias fotos seguidas (álbum) en una sola llamada con imagenes', async () => {
+      const { d, api, nucleo } = montar(usuarios);
+      d.esperaAlbumMs = 30;
+      api.descargarMedio
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('frente'),
+          mime: 'image/jpeg',
+        })
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('codigo'),
+          mime: 'image/png',
+        });
+      const p1 = d.procesar(
+        payload([
+          mensaje({
+            type: 'image',
+            image: { id: 'A1', mime_type: 'image/jpeg', caption: 'compré 4' },
+          }),
+        ]),
+      );
+      const p2 = d.procesar(
+        payload([
+          mensaje({
+            type: 'image',
+            image: { id: 'A2', mime_type: 'image/png' },
+          }),
+        ]),
+      );
+      await Promise.all([p1, p2]);
+      expect(nucleo.recibirMensaje).toHaveBeenCalledTimes(1);
+      expect(nucleo.recibirMensaje).toHaveBeenCalledWith({
+        chatId: 'wa:50370001234',
+        usuarioId: 1,
+        imagenes: [
+          {
+            base64: Buffer.from('frente').toString('base64'),
+            mime: 'image/jpeg',
+          },
+          {
+            base64: Buffer.from('codigo').toString('base64'),
+            mime: 'image/png',
+          },
+        ],
+        texto: 'compré 4',
+      });
     });
   });
 

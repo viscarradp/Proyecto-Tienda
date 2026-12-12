@@ -1,6 +1,5 @@
-import { extraerJson, validarSalidaModelo } from './borrador';
+import { extraerJson, unirBorradores, validarSalidaModelo } from './borrador';
 import { normalizarTexto } from './alias.service';
-import { unirBorradores } from './bot-nucleo.service';
 
 const catalogo = { tienePresentacion: (id: number) => [1, 2, 3].includes(id) };
 

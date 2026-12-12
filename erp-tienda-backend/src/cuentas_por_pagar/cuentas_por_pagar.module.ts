@@ -5,5 +5,6 @@ import { CuentasPorPagarService } from './cuentas_por_pagar.service';
 @Module({
   providers: [CuentasPorPagarService],
   controllers: [CuentasPorPagarController],
+  exports: [CuentasPorPagarService],
 })
 export class CuentasPorPagarModule {}
